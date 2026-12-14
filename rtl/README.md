@@ -1,0 +1,160 @@
+# pcie_tl_ep: Verilog PCIe Transaction Layer Endpoint
+
+This is a synthesizable Verilog-2001 PCIe **Transaction Layer Endpoint**. It
+re-implements the endpoint behaviour of cocotbext-pcie (`Function`, `Endpoint`,
+`MemoryEndpoint`, PM/MSI/PCIe capabilities) in RTL, checked against the PCIe Base
+Spec 5.0. It is not a line-by-line translation. The Python package also models a
+host, enumeration, switches and a link, and none of that is hardware. Only the
+endpoint function is rewritten here.
+
+> **Status: written, not yet simulated.** The machine it was written on has no
+> Verilog simulator or Python, so nothing has run yet. Run `tb/tb_pcie_tl_ep.v`
+> (VCS or Icarus) first. Expect a few compile fixes on the first run.
+
+## Block diagram
+
+```
+ rx_valid/data/last ─► RX FIFO ─► pcie_tl_ep_core ─────────────► tx_valid/data/last
+   (link partner)     (2K DW)     │  RX: header capture, decode, BAR match      (to partner)
+                                  │  cfg: pcie_tl_ep_cfg (Type 0 space + caps)
+                                  │  TX: completion builder (MPS/RCB split), MSI
+                                  └─ mem port ─► BAR0 RAM (4 KB) / BAR1 RAM (256 B I/O) / BAR2 RAM (64 KB)
+```
+
+| File | Contents |
+| --- | --- |
+| `pcie_tl_ep.v` | top: RX FIFO + core + one RAM per BAR |
+| `pcie_tl_ep_core.v` | TLP decode, request handling, completion/MSI generation |
+| `pcie_tl_ep_cfg.v` | configuration space registers and capabilities |
+| `pcie_tl_fifo.v`, `pcie_tl_ep_ram.v` | sync FIFO, byte-enable RAM (1-clock read) |
+| `../tb/tb_pcie_tl_ep.v` | self-checking Verilog testbench (no UVM, no Python) |
+| `../tests/pcie_tl_ep/` | cocotb test: cocotbext `RootComplex` enumerates and drives the RTL |
+| `../sv/tl_ep_vip_top.sv` | VCS top: SIV VIP TL (RC) ↔ `siv_tl_cocotb_bridge` ↔ RTL EP |
+
+## TLP interface
+
+The interface is the same DW stream the SIV bridge already uses (`v2p_*` / `p2v_*`), plus `ready`:
+
+- One 32-bit DW per clock, DW0 first, `last` on the final DW.
+- Header DWs are in spec layout, with byte 0 in `[31:24]` (Fmt in `[31:29]`).
+- Payload DWs are in wire order: the lowest-address byte is in `[31:24]`.
+  `PAYLOAD_LE=1` takes byte 0 from `[7:0]` instead, to match the VIP's current
+  packing (VIP issue 1).
+- `rx_ready` comes from the RX FIFO. A sender with no back-pressure (the SIV
+  bridge) can ignore it. `rx_overflow` goes sticky if the FIFO ever overflows.
+- `tx_ready` is honoured. Tie it to 1 for the bridge.
+
+## Behaviour
+
+| Received | Condition | Response |
+| --- | --- | --- |
+| MRd 32/64 | BAR0/BAR2 hit, Memory Space on | CplD(s): split at MPS, cut on an RCB boundary. Byte Count, Lower Address and Completer ID are correct |
+| MRd | no hit / Memory Space off | Cpl UR (Length 0) |
+| MWr 32/64 | hit, not poisoned | written with First/Last BE |
+| MWr | no hit / poisoned | dropped (sets UR Detected / Detected Parity) |
+| IORd / IOWr | BAR1 hit, I/O Space on | CplD / Cpl, Byte Count 4 |
+| IORd / IOWr | no hit / poisoned IOWr | Cpl UR |
+| CfgRd0 / CfgWr0 | device 0, function 0 | CplD / Cpl, bus number captured |
+| CfgRd0 / CfgWr0 | other device/function, or poisoned CfgWr | Cpl UR |
+| CfgRd1/Wr1, MRdLk, FetchAdd/Swap/CAS | | Cpl UR |
+| Messages | | accepted and ignored |
+| Completions | | dropped (`err_unexp_cpl`); this EP never issues reads |
+| TLP prefix, unknown type, cfg/IO with Length≠1 or Last BE≠0 | | dropped (`err_malformed`) |
+| TD=1 | | ECRC DW consumed and not checked |
+
+`msi_req` + `msi_vector` sends a 3DW MSI MWr, or 4DW when the upper address is
+non-zero. Its data is Message Data with the vector in the low MME bits.
+`msi_fail` pulses if MSI or Bus Master is disabled.
+
+## Configuration space
+
+| Offset | Register |
+| --- | --- |
+| 0x00 | Vendor 0x1234, Device 0x00FF (parameters) |
+| 0x04 | Command: IO, Mem, BME, PERR, SERR, INTx-dis. Status: cap list, RW1C error bits |
+| 0x10 | BAR0: 32-bit memory, 2^`BAR0_AW` bytes (default 4 KB) |
+| 0x14 | BAR1: I/O, 2^`BAR1_AW` bytes (default 256 B) |
+| 0x18/0x1C | BAR2/3: 64-bit prefetchable, 2^`BAR2_AW` bytes (default 64 KB) |
+| 0x40 | PM cap v3: D0/D3hot, No_Soft_Reset |
+| 0x48 | MSI cap: 64-bit, MMC = `MSI_MMC` (32 vectors) |
+| 0x60 | PCIe cap v2, Endpoint. DevCap: MPS = `MPS_SUPPORTED` (512 B), ext tag, RBER. DevCtl: MPS/MRRS/RO/NS. LinkCap/Status: speed `MAX_LINK_SPEED` (5 = 32 GT/s), width. LinkCtl: RCB. DevCap2: 10-bit tag completer |
+| 0x100+ | no extended capabilities (reads 0) |
+
+A BAR is disabled by setting its `*_AW` parameter to 0.
+
+## How it compares with cocotbext-pcie's endpoint
+
+The RTL deliberately differs from cocotbext in these places:
+
+- RCB comes from Link Control (64 or 128 B). cocotbext hard-codes 128 B.
+- A configuration request to device ≠ 0 gets UR. That matches cocotbext, where
+  `device_num` is 0.
+- The CfgRd/IO Length check really runs. cocotbext's `Tlp.check()` compares
+  against a set with `==`, so its check never fires.
+- A poisoned CfgWr/IOWr gets UR, as the spec requires (2.7.2.2).
+
+## Limits (round 1)
+
+- One non-posted request at a time: RX stalls while its completion is sent. The
+  FIFO absorbs the traffic behind it.
+- No ECRC generation or checking, no INTx/Messages, no AER, no FLR, no multi-function.
+- Flow control: `fc_rel_*` reports credits released per consumed TLP. TX is not
+  gated by partner credits, because the DL owns that.
+- The application memory port carries 30 DW address bits, so BAR2 is limited to 4 GB.
+
+## Running
+
+### Standalone testbench (VCS on the server, no Python needed)
+
+```sh
+cd <repo>
+vcs -full64 -sverilog +v2k -timescale=1ns/1ps -f tb/files.f -top tb_pcie_tl_ep -o simv_ep -l comp_ep.log
+./simv_ep -l run_ep.log            # +TX_BP for back-pressure, +WAVES for a VCD
+```
+
+Icarus: `iverilog -g2005 -o tb_ep.vvp -f tb/files.f && vvp tb_ep.vvp`. The run
+prints `TB PASSED` or `TB FAILED: n errors`.
+
+### cocotb test against the cocotbext RootComplex (Python 3.9+)
+
+```sh
+pip install cocotb cocotbext-axi -e .
+cd tests/pcie_tl_ep && make            # SIM=icarus (default) or SIM=verilator
+```
+
+Tests: enumerate, config space, BAR0/BAR2 memory (all lengths 1-40 at all byte
+offsets, up to 2 KB), MPS/RCB splitting, I/O BAR, MSI (32 vectors), UR cases,
+and TX back-pressure.
+
+### With the SIV VIP as Root Complex (VCS + UVM, server, csh)
+
+The steps are the same as the bridge kit, except that `tl_ep_vip_top.sv` replaces
+`tl_cocotb_top.sv` and the RTL files are added.
+
+```csh
+setenv VIP_ROOT ~/pcie_gen6_off/PCIe_Gen-6_VIP_Development
+source ~/pcie_setup.cshrc
+cd ~/vip_bridge                      # bridge kit, plus rtl/ and sv/tl_ep_vip_top.sv copied in
+sed -e '/pcie_top\.sv/d' -e '/_test_lib\.svh/d' -e '/_tests_/d' -e '/pl_test_list/d' $VIP_ROOT/TestBench/testbench.sv > sv/tl_ep_vip_tb_local.sv
+echo '`include "siv_tl_cocotb_bridge.sv"' >> sv/tl_ep_vip_tb_local.sv
+echo '`include "tl_ep_vip_top.sv"'        >> sv/tl_ep_vip_tb_local.sv
+sed -e "s#+incdir+#+incdir+$VIP_ROOT/#" -e '/testbench\.sv/d' $VIP_ROOT/Sim/vip.f > vip_local.f
+vcs -full64 -sverilog -timescale=1ns/1ps -debug_access+all +incdir+$UVM_HOME/src $UVM_HOME/src/dpi/uvm_dpi.cc -CFLAGS -DVCS \
+    -f vip_local.f +incdir+sv rtl/pcie_tl_fifo.v rtl/pcie_tl_ep_ram.v rtl/pcie_tl_ep_cfg.v rtl/pcie_tl_ep_core.v rtl/pcie_tl_ep.v \
+    sv/tl_ep_vip_tb_local.sv -top top -o simv_ep_vip -l compile_ep_vip.log
+./simv_ep_vip +UVM_TESTNAME=siv_tl_cocotb_test +VIP_ROLE=RC +TL_SEQS=mem_wr_rd_seq +TLP_LOG +UVM_VERBOSITY=UVM_MEDIUM -l run_ep_vip.log
+```
+
+Add `+define+VIP_PAYLOAD_LE` to the `vcs` line to match the VIP's payload byte
+order. The log ends with a per-run summary: TLP counts, UR, malformed and
+poisoned TLPs, and RX overflow.
+
+**Expected VIP-side mismatches.** These come from the handoff's VIP issue list
+and are not RTL bugs:
+
+- payload byte order (issue 1, unless `VIP_PAYLOAD_LE`);
+- `config_wr_rd_seq` targets a random bus/dev/fn, so the RTL answers UR (issue 13);
+- AT≠0 or TC≠0 on Cfg/IO requests, which the RTL drops as malformed, so the VIP
+  waits for a completion (issue 6). TD=1 with no digest (issue 8) is harmless,
+  because the RTL frames TLPs on `last`, not on TD;
+- the VIP RC counts CplDs as ceil(len/RCB) and ignores Byte Count (issue 4).
