@@ -128,6 +128,14 @@ The RTL deliberately differs from cocotbext in these places:
 
 ### TL↔DL interface tests (this repository, Icarus or VCS)
 
+On the VCS server, from the repository root:
+
+```csh
+csh sim/run_tl_dl_tests.csh      # sources ~/setup.cshrc, builds in sim/out/, prints a summary
+```
+
+With Icarus:
+
 ```sh
 iverilog -g2005 -Wall -I rtl -o tb_gate.vvp tb/tb_pcie_tl_fc_gate.v rtl/pcie_tl_fc_gate.v && vvp tb_gate.vvp
 iverilog -g2005 -Wall -I rtl -o tb_dlif.vvp tb/tb_pcie_tl_ep_dl_if.v rtl/*.v && vvp tb_dlif.vvp

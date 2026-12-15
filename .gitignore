@@ -1,0 +1,5 @@
+sim/out/
+csrc/
+simv*
+*.vvp
+ucli.key
