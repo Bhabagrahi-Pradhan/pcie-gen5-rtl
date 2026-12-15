@@ -33,6 +33,7 @@ Spec references are to the PCI Express Base Specification Revision 5.0 v1.0.
 - [Part D: Physical Layer](#part-d-physical-layer)
   - [D1. Ordered sets](#d1-ordered-sets)
   - [D2. Scramblers](#d2-scramblers)
+  - [D3. TX framing and SKP schedule](#d3-tx-framing-and-skp-schedule)
 
 ---
 
@@ -423,4 +424,76 @@ Both decide what to do from the symbols themselves, so no ordered-set
   Ordered Set (`pcie_pl_os_tx` `skp_lfsr`, Table 4-22); it is constant
   during the SKP block because SKP does not advance it.
 - Bytes before the first `block_start` pass clear and do not advance.
+
+### D3. TX framing and SKP schedule
+
+Files: `rtl/pcie_pl_tx.v`; changes in `rtl/pcie_pl_os_tx.v` and
+`rtl/pcie_defines.vh`. Spec: 4.2.1.2, 4.2.2.3.1, 4.2.2.3.2, 4.2.7.2,
+4.2.7.3. Parameters: `NUM_LANES` (1, 2, 4), `SCRAMBLE_EN`, `PB_AW`,
+`SKP_INT_8B`, `SKP_INT_128B`.
+
+How the TX path is put together:
+
+1. **Packet buffer, store and forward.** A TLP or DLLP may never be
+   interrupted on the Link, and a 128b/130b STP Token carries the packet
+   length before the packet. Both are solved by buffering: DL beats go into a
+   FIFO, and a second small FIFO receives the packet's beat count when its
+   `last` beat arrives. A packet is started only when it is complete in the
+   buffer. Useful fact: a TLP's STP Length (token + TLP + LCRC in DWs) equals
+   its number of DL beats, because DL beat 0 (`{4'b0, seq, 16'h0}`) stands
+   where the STP Token goes.
+2. **Byte queue (12 bytes).** Each popped beat appends its bytes plus the
+   framing for the current encoding:
+
+   | Beat | 8b/10b | 128b/130b |
+   | --- | --- | --- |
+   | TLP beat 0 | STP (K), seq bytes (2) | STP Token (4): `{Len[3:0],1111b}`, `{FP, Len[10:4]}`, `{FCRC, seq[11:8]}`, `seq[7:0]` |
+   | DLLP beat 0 | SDP (K), DW0 | F0h ACh, DW0 |
+   | middle | 4 bytes | 4 bytes |
+   | last | bytes + END (K) | bytes |
+
+   With this every packet is a whole number of DWs on the Link. A new
+   packet is only started with an empty queue, so it always begins on Lane 0
+   and no PAD is needed for x1, x2, x4.
+3. **Word stage.** One DW (4 bytes) leaves the queue at a time and is spread
+   over the lanes: x4 one clock, x2 two clocks, x1 four clocks. Byte 0 goes
+   on Lane 0. With nothing to send the word is 00h (Logical Idle / IDL).
+4. **Blocks at 128b/130b.** A block is 16 clocks on every lane. A clock
+   counter marks `block_start` and sync header 10b for Data Blocks. The
+   last DW of a block is where EDS goes.
+5. **Ordered sets.** Each lane has a `pcie_pl_os_tx`. A lane mux takes the
+   ordered set byte when the generator is active, otherwise the word stage
+   byte. An ordered set is started one edge early so that its first symbol
+   follows the last data symbol with no gap and no overlap. In OS mode the
+   LTSSM's requests (`os_req` held until `os_ack`) run back to back. In DATA
+   mode a request closes the Data Stream first (packet end; EDS at
+   128b/130b) and then stops the stream.
+6. **SKP schedule.** A counter of Symbol Times (8b/10b) or of 16-clock
+   blocks (128b/130b) raises a pending count. Pending SKPs stop new packets
+   from starting. At 8b/10b the SKP goes at the next packet boundary; at
+   128b/130b the stream pads with IDL to the block's last DW, sends EDS, and
+   the SKP block follows. At 16.0 GT/s and up the SKPs in a Data Stream
+   alternate Standard and Control.
+7. **Scrambling and Data Parity.** Each lane has both scramblers (D2); the
+   rate selects one. Data Parity is the XOR of every scrambled Data Block
+   byte on the lane, reset by SDS, `lfsr_init`, a Standard SKP at 8.0 GT/s
+   or a Control SKP at 16.0 GT/s and up.
+
+Changes to `pcie_pl_os_tx` made in this step:
+
+- Control SKP (`skp_ctl`, Table 4-23): SKP_END_CTL 78h, then
+  `{parity x3, Margin CRC 0}`, 00h, 00h.
+- SKP bytes 13-15 now read `skp_lfsr` and `skp_data_parity` live instead
+  of latching them at start. The SKP does not advance the LFSR, and the last
+  Data Block byte has passed the scrambler long before symbol 13, so the
+  live value is the correct one. A value latched at start was one or two
+  bytes early because of the pipeline.
+
+Lessons:
+
+- Time every hand-over between two sources on a lane by the edge at which
+  each one's first byte appears. `pcie_pl_os_tx` shows its first symbol one
+  clock after `start`, so the start must be given while the last data word
+  is still on the lanes.
+- The rate must not change while an ordered set is still in flight.
 

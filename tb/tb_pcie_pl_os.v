@@ -46,7 +46,7 @@ module tb_pcie_pl_os;
         .link_num(link_num), .link_pad(link_pad), .lane_num(lane_num), .lane_pad(lane_pad),
         .n_fts(n_fts), .rate_id(rate_id), .train_ctl(train_ctl), .ts_eq(ts_eq),
         .eq_sym6(eq6), .eq_sym7(eq7), .eq_sym8(eq8), .eq_sym9(eq9),
-        .skp_lfsr(lfsr), .skp_after_data(after_data), .skp_data_parity(dpar),
+        .skp_lfsr(lfsr), .skp_after_data(after_data), .skp_data_parity(dpar), .skp_ctl(1'b0),
         .busy(busy), .can_start(can_start), .done(done),
         .tx_data(g_data), .tx_datak(g_k), .tx_valid(g_v), .tx_block_start(g_bs),
         .tx_sync_hdr(g_sh)

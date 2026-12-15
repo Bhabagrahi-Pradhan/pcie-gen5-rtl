@@ -23,7 +23,11 @@
 //         EIEOS    00h / FFh in runs of 8 / 16 / 32 bits for 8 / 16 / 32 GT/s
 //         SKP      12 x AAh (99h at 32 GT/s), E1h, then the Lane's LFSR
 //                  (Table 4-22; bit 7 of byte 13 = data parity after a Data
-//                  Block, else ~LFSR[22])
+//                  Block, else ~LFSR[22]). skp_lfsr and skp_data_parity are
+//                  read live when bytes 13-15 are built.
+//         Control SKP (skp_ctl = 1, Table 4-23): SKP_END_CTL 78h, then
+//                  {3 x data parity, Margin CRC = 0}, 00h, 00h (no Lane
+//                  Margining payload)
 //         FTS      Table 4-17
 //         SDS      E1h, 15 x 55h (87h at 32 GT/s)
 //   * link / lane numbers are PAD (K23.7, or F7h at 128b/130b) when
@@ -64,6 +68,7 @@ module pcie_pl_os_tx (
     input  wire [22:0] skp_lfsr,          // Lane LFSR for the 128b/130b SKP
     input  wire        skp_after_data,    // previous block was a Data Block
     input  wire        skp_data_parity,
+    input  wire        skp_ctl,           // 128b/130b: Control SKP (Table 4-23)
     output wire        busy,
     output wire        can_start,
     output reg         done,              // pulse with the last symbol
@@ -85,8 +90,7 @@ module pcie_pl_os_tx (
     reg [7:0]  s1, s2, s3, s4, s5, s6, s7, s8;
     reg [6:0]  s9;
     reg        l_pad, n_pad, eq;
-    reg [22:0] lfsr;
-    reg        after_data, dpar;
+    reg        after_data, ctl;
 
     wire b128 = (r >= `PCIE_RATE_8G);
     assign busy = act;
@@ -162,10 +166,14 @@ module pcie_pl_os_tx (
             end
             `PCIE_OS_SKP: begin
                 case (idx)
-                4'd12:   sym = `PCIE_OS128_SKPEND;
-                4'd13:   sym = {after_data ? dpar : ~lfsr[22], lfsr[22:16]};
-                4'd14:   sym = lfsr[15:8];
-                4'd15:   sym = lfsr[7:0];
+                // the LFSR and the parity are read live: a SKP does not
+                // advance the LFSR, and the last Data Block byte has left
+                // the scrambler long before symbol 13 is built
+                4'd12:   sym = ctl ? `PCIE_OS128_SKPCTL : `PCIE_OS128_SKPEND;
+                4'd13:   sym = ctl ? {skp_data_parity, skp_data_parity, skp_data_parity, 5'd0} :
+                               {after_data ? skp_data_parity : ~skp_lfsr[22], skp_lfsr[22:16]};
+                4'd14:   sym = ctl ? 8'h00 : skp_lfsr[15:8];
+                4'd15:   sym = ctl ? 8'h00 : skp_lfsr[7:0];
                 default: sym = (r >= `PCIE_RATE_32G) ? `PCIE_OS128_SKP32 : `PCIE_OS128_SKP;
                 endcase
             end
@@ -211,7 +219,7 @@ module pcie_pl_os_tx (
             s1 <= 8'd0; s2 <= 8'd0; s3 <= 8'd0; s4 <= 8'd0; s5 <= 8'd0;
             s6 <= 8'd0; s7 <= 8'd0; s8 <= 8'd0; s9 <= 7'd0;
             l_pad <= 1'b0; n_pad <= 1'b0; eq <= 1'b0;
-            lfsr <= 23'd0; after_data <= 1'b0; dpar <= 1'b0;
+            after_data <= 1'b0; ctl <= 1'b0;
         end else begin
             // output register: one symbol per clock
             tx_valid       <= act;
@@ -235,7 +243,7 @@ module pcie_pl_os_tx (
                 s1 <= link_num; s2 <= lane_num; s3 <= n_fts; s4 <= rate_id; s5 <= train_ctl;
                 s6 <= eq_sym6;  s7 <= eq_sym7;  s8 <= eq_sym8;  s9 <= eq_sym9;
                 l_pad <= link_pad; n_pad <= lane_pad; eq <= ts_eq;
-                lfsr <= skp_lfsr; after_data <= skp_after_data; dpar <= skp_data_parity;
+                after_data <= skp_after_data; ctl <= skp_ctl;
             end
         end
     end

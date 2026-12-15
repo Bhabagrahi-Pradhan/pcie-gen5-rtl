@@ -101,4 +101,16 @@
 `define PCIE_OS_FTS        3'd5
 `define PCIE_OS_SDS        3'd6
 
+// 128b/130b framing tokens (spec 4.2.2.3.1, Figure 4-13)
+`define PCIE_TOK_IDL       8'h00
+`define PCIE_TOK_SDP0      8'hF0    // SDP Token byte 0
+`define PCIE_TOK_SDP1      8'hAC    // SDP Token byte 1
+`define PCIE_TOK_EDS       32'h1F809000   // EDS Token 1Fh 80h 90h 00h, byte 0 in [31:24]
+`define PCIE_TOK_EDB       8'hC0    // each of the 4 EDB Token bytes
+
+// pcie_pl_tx transmit mode (set by the LTSSM)
+`define PCIE_TXM_EI        2'd0     // Electrical Idle
+`define PCIE_TXM_OS        2'd1     // ordered sets only
+`define PCIE_TXM_DATA      2'd2     // data stream (L0)
+
 `endif
