@@ -11,6 +11,10 @@ endpoint function is rewritten here.
 > interface tests in `tb/` pass (see "Running"). `tb/tb_pcie_tl_ep.v`, `tests/`
 > and `sv/` from the original handoff are not in this repository yet.
 
+> **Build guide:** [`../doc/rtl_skill.md`](../doc/rtl_skill.md) records, step
+> by step, how this RTL is built (TL, DL and PL). Each step's pull request
+> adds its section there and updates this README.
+
 ## Block diagram
 
 ```
