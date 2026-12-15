@@ -1,6 +1,6 @@
 #!/bin/csh -f
 # =============================================================================
-# run_tl_dl_tests.csh - compile and run the TL<->DL interface tests on VCS
+# run_tl_dl_tests.csh - compile and run the TL and DL unit tests on VCS
 #
 # Usage, from the repository root on the VCS server:
 #   csh sim/run_tl_dl_tests.csh
@@ -18,9 +18,11 @@ set fail = 0
 
 set tl_files = "$rtl/pcie_param_check.v $rtl/pcie_tl_fc_gate.v $rtl/pcie_tl_fifo.v $rtl/pcie_tl_ep_ram.v $rtl/pcie_tl_ep_cfg.v $rtl/pcie_tl_ep_core.v $rtl/pcie_tl_ep.v"
 
-foreach name ( tb_pcie_tl_fc_gate tb_pcie_tl_ep_dl_if )
+foreach name ( tb_pcie_tl_fc_gate tb_pcie_tl_ep_dl_if tb_pcie_dl_crc )
     if ( $name == tb_pcie_tl_fc_gate ) then
         set files = "$root/tb/$name.v $rtl/pcie_tl_fc_gate.v"
+    else if ( $name == tb_pcie_dl_crc ) then
+        set files = "$root/tb/$name.v $rtl/pcie_dl_crc16.v $rtl/pcie_dl_crc32.v"
     else
         set files = "$root/tb/$name.v $tl_files"
     endif
@@ -28,7 +30,7 @@ foreach name ( tb_pcie_tl_fc_gate tb_pcie_tl_ep_dl_if )
     rm -rf $dir
     mkdir -p $dir
     echo "==== ${name}: compile"
-    vcs -full64 +v2k -timescale=1ns/1ps +incdir+$rtl -top $name \
+    vcs -full64 +v2k -timescale=1ns/1ps +incdir+$rtl +incdir+$root/tb -top $name \
         -Mdir=$dir/csrc -o $dir/simv -l $dir/compile.log $files >& /dev/null
     if ( ! -x $dir/simv ) then
         echo "==== ${name}: COMPILE FAILED (see $dir/compile.log)"

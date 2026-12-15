@@ -1,0 +1,4 @@
+# Keep Unix line endings on every platform (csh scripts break with CRLF on the VCS server)
+* text=auto eol=lf
+*.pdf binary
+*.png binary

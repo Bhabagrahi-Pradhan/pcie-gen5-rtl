@@ -33,6 +33,9 @@ endpoint function is rewritten here.
 | `pcie_param_check.v` | elaboration check of `FLIT_MODE`, `DATA_W`, `NUM_LANES` |
 | `../tb/tb_pcie_tl_fc_gate.v` | self-checking test of the FC gate |
 | `../tb/tb_pcie_tl_ep_dl_if.v` | self-checking test of the TL↔DL interface on `pcie_tl_ep` |
+| `pcie_dl_crc32.v` | DL: LCRC generator/checker (spec 3.6.2.1), 1-4 bytes per clock |
+| `pcie_dl_crc16.v` | DL: DLLP CRC (spec 3.5.2), combinational over the 4 DLLP bytes |
+| `../tb/tb_pcie_dl_crc.v` | self-checking CRC test; vectors from `../scripts/gen_crc_vectors.py` |
 | `../tb/tb_pcie_tl_ep.v` | self-checking Verilog testbench (no UVM, no Python) |
 | `../tests/pcie_tl_ep/` | cocotb test: cocotbext `RootComplex` enumerates and drives the RTL |
 | `../sv/tl_ep_vip_top.sv` | VCS top: SIV VIP TL (RC) ↔ `siv_tl_cocotb_bridge` ↔ RTL EP |
@@ -139,6 +142,7 @@ With Icarus:
 ```sh
 iverilog -g2005 -Wall -I rtl -o tb_gate.vvp tb/tb_pcie_tl_fc_gate.v rtl/pcie_tl_fc_gate.v && vvp tb_gate.vvp
 iverilog -g2005 -Wall -I rtl -o tb_dlif.vvp tb/tb_pcie_tl_ep_dl_if.v rtl/*.v && vvp tb_dlif.vvp
+iverilog -g2005 -Wall -I rtl -I tb -o tb_crc.vvp tb/tb_pcie_dl_crc.v rtl/pcie_dl_crc16.v rtl/pcie_dl_crc32.v && vvp tb_crc.vvp
 # VCS: vcs -full64 +v2k -timescale=1ns/1ps +incdir+rtl tb/tb_pcie_tl_ep_dl_if.v rtl/*.v -o simv && ./simv
 ```
 
