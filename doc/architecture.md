@@ -1,6 +1,7 @@
 # PCIe Gen5 RTL: Architecture Specification
 
 Status: **DRAFT for review.** Nothing in this document is final until it is approved.
+Decided so far (2026-12-15): D2, D3, D4, D6, D10. See §11.
 Items marked **[D#]** are open decisions. Each one has a recommendation, and none of them
 is acted on without sign-off. Section numbers (for example §3.4) refer to the PCI Express
 Base Specification Revision 5.0 v1.0.
@@ -20,7 +21,7 @@ Base Specification Revision 5.0 v1.0.
 | Synthesizable Verilog | Verilog-2001, the same style as the existing TL (§2) |
 | Simulator | Synopsys VCS |
 
-Out of scope for now: the electrical sub-block / SerDes (it sits behind the PIPE interface),
+Out of scope for now: PIPE and the electrical sub-block / SerDes. The PL ends at a simple lane interface (§4.3), and a PIPE or SerDes adapter can be added later without changing the PL logic,
 Gen6 (PAM4, FLIT mode), SR-IOV, multi-function devices, and switches.
 
 ### 1.1 Usage scenarios
@@ -85,13 +86,12 @@ DL and PL follow these rules so that all three layers read the same way.
  │                                 │ pcie_pl_tx  framing, OS gen    │                │
  │                                 │ pcie_pl_rx  deframe, OS det,   │                │
  │                                 │             deskew             │                │
- │                                 │ pcie_pl_enc8b10b / dec8b10b    │                │
  │                                 │ pcie_pl_scr8b / pcie_pl_scr128b│                │
  │                                 └──────▲───────────────┬────────┘                │
  └────────────────────────────────────────┼───────────────┼─────────────────────────┘
-                                          │  PIPE (per lane)
+                                          │  lane interface (§4.3)
                                           ▼
-                                     PHY / SerDes  (or a PIPE-to-PIPE model in simulation)
+                       VIP (via adapter), another pcie_top, or later a PIPE / SerDes adapter
 ```
 
 ---
@@ -122,12 +122,36 @@ All three follow the TL stream style. Data width is set by `DATA_W` **[D1]**.
 | `pl_link_up` | in | LinkUp from the LTSSM (L0, or the Recovery to L0 path) |
 | `pl_rate`, `pl_width` | in | Negotiated rate and width (also drive Link Status) |
 
-### 4.3 PL ↔ PHY: PIPE
+### 4.3 PL ↔ link: lane interface (decided, D2/D3)
 
-The PL is a PIPE MAC. **[D3]** picks the PIPE version and architecture. Per-lane signals follow the PIPE
-spec names (`TxData`, `TxDataValid`, `TxStartBlock`, `TxSyncHeader`, `RxData`, `RxValid`,
-`RxStatus`, `PowerDown`, `Rate`, `TxDetectRx/Loopback`, `TxElecIdle`, `PhyStatus`, the message bus for
-equalization presets and coefficients, and so on), written in lower_snake case to match the TL.
+The PL ends at a direct lane interface instead of PIPE. A lane is one TX symbol stream and one RX
+symbol stream, so an x1 link has one TX and one RX stream (as in the VIP's `siv_ltssm_intf`).
+Symbols are carried **before** 8b/10b encoding, with a K flag, which is the same idea as PIPE's 8-bit
+`TxData` and `TxDataK`. `NUM_LANES` is 1 to 16.
+
+| Signal (per lane unless noted) | Dir (from PL) | Meaning |
+| --- | --- | --- |
+| `lane_tx_data[7:0]` | out | Symbol (8b/10b rates) or byte of a 128b/130b block |
+| `lane_tx_datak` | out | 1 = K symbol (COM, SKP, STP, SDP, END and so on). Used at 2.5 and 5.0 GT/s |
+| `lane_tx_sync_hdr[1:0]` | out | 128b/130b sync header (01b = data block, 10b = ordered set block). Valid with `block_start` |
+| `lane_tx_block_start` | out | First byte of a 128b/130b block |
+| `lane_tx_valid` | out | Byte is valid (for 128b/130b gaps) |
+| `lane_tx_elec_idle` | out | Transmitter in electrical idle |
+| `lane_rx_*` | in | The same set in the RX direction, plus `lane_rx_elec_idle` |
+| `link_rate[2:0]` | out, per link | 0 = 2.5, 1 = 5.0, 2 = 8.0, 3 = 16.0, 4 = 32.0 GT/s |
+| `rx_detected` | in, per link | Receiver detect result. Tied or strapped high for now (no PHY) |
+| `ltssm_state[5:0]` | out, per link | Current LTSSM state, for debug and the VIP's `current_state` |
+
+Scrambling happens in the PL before the lane interface. The parameter `SCRAMBLE_EN` (default 1) lets a
+link partner without scrambling connect (Gen1/2 allow scrambling to be disabled through the TS
+Training Control bit, §4.2.4.1).
+
+PHY-only functions are stubbed behind parameters for now: receiver detect, equalization coefficient
+evaluation (the EQ phases still run in the LTSSM and exchange presets in TS1/TS2), and analog
+electrical idle detection.
+
+**Later:** a `pcie_pl_pipe_if.v` adapter (PIPE) or a SerDes wrapper with 8b/10b encode and decode sits
+outside this interface. Neither one needs a change inside the LTSSM, framing or scrambling.
 
 ---
 
@@ -181,7 +205,7 @@ spec tables, are set as parameters, and can be overridden through port registers
 | `pcie_pl_eq` | 8, 16 and 32 GT/s equalization phases 0 to 3. Downstream port (RC) and upstream port (EP) roles. Preset and coefficient requests over PIPE | §4.2.3, §4.2.6.4.2 |
 | `pcie_pl_tx` | Framing: 8b/10b (STP, SDP, END, EDB, PAD) and 128b/130b (STP, SDP, IDL and EDS tokens, data and OS blocks, sync header). Ordered sets: TS1, TS2, Modified TS (32 GT/s), EIOS, EIEOS, FTS, SKP, SDS | §4.2.1.2, §4.2.2, §4.2.7 |
 | `pcie_pl_rx` | Symbol and block alignment, OS detection, deframing with framing-error checks, lane-to-lane deskew, lane reversal and polarity inversion | §4.2.4.x, §4.2.2 |
-| `pcie_pl_enc8b10b`, `pcie_pl_dec8b10b` | Only if the PIPE architecture puts 8b/10b in the MAC **[D3]** | §4.2.1 |
+| `pcie_pl_enc8b10b`, `pcie_pl_dec8b10b` | **Not in the PL for now:** the lane interface carries symbols with `datak`. Planned for the later SerDes adapter | §4.2.1 |
 | `pcie_pl_scr8b` | 16-bit LFSR scrambler for Gen1/2 | §4.2.1.3 |
 | `pcie_pl_scr128b` | Per-lane 23-bit LFSR scrambler with lane seeds for Gen3 and up, and precoding at 32 GT/s | §4.2.2.4 |
 | `pcie_pl_skp` | SKP insertion schedule, and SKP removal on RX if the PHY does not do it | §4.2.7 |
@@ -204,7 +228,8 @@ handled in the registers and the PIPE message bus. The actual margining is done 
 
 ### 8.2 Rules that keep the RTL RAL-friendly
 
-- **One source of truth.** Every register is described once in `doc/regmap/*.csv` **[D4]**: block, offset,
+- **One source of truth (decided, D4).** Every register is described once in the RALF file
+  `ral/ralf/pcie_cfg.ralf` (merged in PR 2), and `ralgen` makes the UVM model from it. Originally proposed as `doc/regmap/*.csv`: block, offset,
   name, field, bits, reset value, access type, and description. The access type uses UVM names
   (`RO`, `RW`, `W1C`, `RS`/sticky noted separately, `WO`). Spec types such as RW1CS and HwInit map to these.
 - Each register block is one `pcie_*_regs.v` module (as `pcie_tl_ep_cfg.v` does now) with a simple
@@ -239,7 +264,9 @@ Shared logic: all of the DL, most of the PL, the TL decode and build paths, flow
 2. **Back-to-back:** two `pcie_top` instances (one EP, one RC) joined through a PIPE-to-PIPE loopback model.
    This tests training at every rate, speed changes, FC init, replay (with injected LCRC errors),
    enumeration from the RC, and MMIO plus DMA.
-3. **With the VIP:** VIP as RC against RTL as EP, and VIP as EP against RTL as RC. The connection point is **[D2]**.
+3. **With the VIP:** VIP as RC against RTL as EP, and VIP as EP against RTL as RC, connected at the lane
+   interface (§4.3) through a small testbench adapter (lane 0 to `siv_ltssm_intf`). This waits for **D10**,
+   the VIP PL update. Until then, Gen3 to Gen5 are tested RTL to RTL (step 2 above).
 
 The `tb/`, `sv/` and `tests/` folders that the TL README mentions are not in the repository.
 If they exist somewhere, they should be added first, so that the TL baseline can be simulated before it is changed.
@@ -251,11 +278,12 @@ If they exist somewhere, they should be added first, so that the TL baseline can
 | # | Question | Options | Recommendation |
 | --- | --- | --- | --- |
 | D1 | Datapath width and core clock | (a) Parameterised `DATA_W` (32 to 512), one TLP per beat, no straddling. (b) Keep 32-bit | **(a)**, simulated first at `DATA_W = 32` to match today's TL, then wider. Gen5 x16 needs about 512 bits at 1 GHz |
-| D2 | Where the VIP connects to the RTL | (a) PIPE. (b) Serial (needs a PHY model). (c) TLP stream (today's SIV bridge, TL only) | **(a) PIPE**, since it exercises TL, DL and PL. Which interfaces does your VIP offer? |
-| D3 | PIPE version and architecture | (a) PIPE 5.x, original MAC/PHY architecture (PHY does 8b/10b). (b) PIPE 5.x SerDes architecture (MAC does all encoding) | **(b)**, so that the full PL logic, including 8b/10b, is in this RTL, as the step 4 plan says. It also depends on what the VIP supports |
-| D4 | Register map source format | CSV, YAML, or IP-XACT | **CSV**: easy to edit, and a small script can generate both the RAL and the docs |
+| D2 | Where the VIP connects to the RTL | (a) PIPE. (b) Serial (needs a PHY model). (c) TLP stream (today's SIV bridge, TL only). (d) Direct lane interface | **Decided 2026-12-15: (d)**, the lane interface in §4.3. PIPE and SerDes come later |
+| D3 | PIPE version and architecture | (a) PIPE 5.x original. (b) PIPE 5.x SerDes | **Decided 2026-12-15: deferred.** No PIPE for now. The lane interface keeps room for either one through an adapter |
+| D4 | Register map source format | CSV, YAML, IP-XACT, or RALF | **Decided: RALF** (`ral/ralf/pcie_cfg.ralf`, PR 2), generated with Synopsys `ralgen` |
 | D5 | AXI for RC | AXI4 or AXI4-Lite; data and ID widths | AXI4 full, `AXI_DATA_W = DATA_W`, 4-bit ID, with one slave (MMIO and ECAM window) and one master (DMA) |
-| D6 | Where the port control block lives | (a) BAR-mapped. (b) A vendor-specific extended capability (VSEC) in config space | **(b) VSEC**: works in both roles (an RC has no BARs in use for this), and the RAL reaches it through config access |
+| D6 | Where the port control block lives | (a) BAR-mapped. (b) A vendor-specific extended capability (VSEC) in config space | **Decided: (b) VSEC at config offset 0x260** (PR 2) |
 | D7 | Renaming EP-specific TL files | Rename (for example `pcie_tl_ep_core.v` to `pcie_tl_core.v`) or keep the names | Rename when the file becomes dual-role, in its own commit, so history stays readable |
 | D8 | Target technology | ASIC or FPGA (which device?) | Affects `DATA_W`, RAM style and timing. Please tell me the target |
 | D9 | Max link width to support | x1 to x16 | x16 by parameter, and simulate x1, x4 and x16 |
+| D10 | Order of the VIP PL update and the RTL connection | Update the VIP first, or connect the RTL to today's VIP | **Decided 2026-12-15:** the VIP PL is updated **first** (K/D flag, 128b/130b sync header and block start, rate, scrambling) in a separate thread. Only after that is the RTL connected to the VIP. RTL development continues in parallel |
