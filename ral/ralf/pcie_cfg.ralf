@@ -31,7 +31,8 @@
 #   0x248 L1 PM Substates (parameter enabled)
 #   0x260 VSEC: port control / status (vendor specific)  end of ext list
 #
-# Lane arrays are sized for x16 (MAX_LINK_WIDTH = 16).
+# Lane arrays are sized for x16 (MAX_LINK_WIDTH = 16). Arrays need the
+# explicit '+4' stride: ralgen's default array stride is 1 address unit.
 # =============================================================================
 
 # -----------------------------------------------------------------------------
@@ -594,7 +595,7 @@ block pcie_sec_pcie_cap {
     field lane_err @0 { bits 16; access w1c; reset 0; }   # sticky, one bit per lane
   }
   # Lane Equalization Control, two lanes per DW (16 bits per lane), x16 = 8 DW
-  register lane_eq_ctl[8] @'h0C {
+  register lane_eq_ctl[8] @'h0C +4 {
     field dp_tx_preset_l0  @0  { bits 4; access ro; reset 'hF; }   # HwInit/RW in RC
     field dp_rx_hint_l0    @4  { bits 3; access ro; reset 'h7; }
     field up_tx_preset_l0  @8  { bits 4; access ro; reset 'hF; }
@@ -649,7 +650,7 @@ block pcie_pl16_cap {
   register first_rt_parity_mismatch  @'h14 { field lanes @0 { bits 16; access w1c; reset 0; } }
   register second_rt_parity_mismatch @'h18 { field lanes @0 { bits 16; access w1c; reset 0; } }
   # 16 GT/s Lane EQ Control, one byte per lane, four lanes per DW, x16 = 4 DW
-  register lane_eq_ctl[4] @'h20 {
+  register lane_eq_ctl[4] @'h20 +4 {
     field dp_tx_preset_l0 @0  { bits 4; access ro; reset 'hF; }
     field up_tx_preset_l0 @4  { bits 4; access ro; reset 'hF; }
     field dp_tx_preset_l1 @8  { bits 4; access ro; reset 'hF; }
@@ -700,7 +701,7 @@ block pcie_pl32_cap {
   register tx_mod_ts1   @'h18 { field data @0 { bits 32; access rw; reset 0; } }
   register tx_mod_ts2   @'h1C { field data @0 { bits 32; access rw; reset 0; } }
   # 32 GT/s Lane EQ Control, one byte per lane, x16 = 4 DW
-  register lane_eq_ctl[4] @'h20 {
+  register lane_eq_ctl[4] @'h20 +4 {
     field dp_tx_preset_l0 @0  { bits 4; access ro; reset 'hF; }
     field up_tx_preset_l0 @4  { bits 4; access ro; reset 'hF; }
     field dp_tx_preset_l1 @8  { bits 4; access ro; reset 'hF; }
@@ -728,7 +729,7 @@ block pcie_margin_cap {
     field margin_sw_ready       @17 { bits 1; access ro; reset 0; }
   }
   # Per lane control (low half) and status (high half), x16 = 16 DW
-  register lane_ctl_sts[16] @'h08 {
+  register lane_ctl_sts[16] @'h08 +4 {
     field rcv_num        @0  { bits 3; access rw; reset 0; }
     field margin_type    @3  { bits 3; access rw; reset 7; }
     field usage_model    @6  { bits 1; access rw; reset 0; }
