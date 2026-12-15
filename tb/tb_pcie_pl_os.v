@@ -75,7 +75,7 @@ module tb_pcie_pl_os;
         .os_link(os_link), .os_link_pad(os_lpad), .os_lane(os_lane), .os_lane_pad(os_npad),
         .os_n_fts(os_nfts), .os_rate_id(os_rid), .os_train_ctl(os_ctl), .os_ts_eq(os_ts_eq),
         .os_sym6(os6), .os_sym7(os7), .os_sym8(os8), .os_sym9(os9),
-        .os_skp_len(os_skp_len), .os_skp_tail(os_tail)
+        .os_skp_len(os_skp_len), .os_skp_tail(os_tail), .os_skp_ctl()
     );
 
     integer errors = 0;

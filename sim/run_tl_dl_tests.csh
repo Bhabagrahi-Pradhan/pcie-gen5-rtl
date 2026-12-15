@@ -19,7 +19,7 @@ set fail = 0
 
 set tl_files = "$rtl/pcie_param_check.v $rtl/pcie_tl_fc_gate.v $rtl/pcie_tl_fifo.v $rtl/pcie_tl_ep_ram.v $rtl/pcie_tl_ep_cfg.v $rtl/pcie_tl_ep_core.v $rtl/pcie_tl_ep.v"
 
-set tests = ( tb_pcie_tl_fc_gate tb_pcie_tl_ep_dl_if tb_pcie_dl_crc tb_pcie_dl_dllp tb_pcie_dl_cmsm tb_pcie_dl_fc tb_pcie_dl_tx tb_pcie_dl_rx tb_pcie_dl_top tb_pcie_pl_os tb_pcie_pl_scr tb_pcie_pl_tx )
+set tests = ( tb_pcie_tl_fc_gate tb_pcie_tl_ep_dl_if tb_pcie_dl_crc tb_pcie_dl_dllp tb_pcie_dl_cmsm tb_pcie_dl_fc tb_pcie_dl_tx tb_pcie_dl_rx tb_pcie_dl_top tb_pcie_pl_os tb_pcie_pl_scr tb_pcie_pl_tx tb_pcie_pl_rx )
 if ( $#argv > 0 ) set tests = ( $argv )
 
 foreach name ( $tests )
@@ -35,6 +35,8 @@ foreach name ( $tests )
         set files = "$root/tb/$name.v $rtl/pcie_pl_scr8b.v $rtl/pcie_pl_scr128b.v"
     else if ( $name == tb_pcie_pl_tx ) then
         set files = "$root/tb/$name.v $rtl/pcie_pl_tx.v $rtl/pcie_pl_os_tx.v $rtl/pcie_pl_scr8b.v $rtl/pcie_pl_scr128b.v $rtl/pcie_tl_fifo.v"
+    else if ( $name == tb_pcie_pl_rx ) then
+        set files = "$root/tb/$name.v $rtl/pcie_pl_rx.v $rtl/pcie_pl_os_rx.v $rtl/pcie_pl_tx.v $rtl/pcie_pl_os_tx.v $rtl/pcie_pl_scr8b.v $rtl/pcie_pl_scr128b.v $rtl/pcie_tl_fifo.v"
     else if ( $name == tb_pcie_dl_cmsm ) then
         set files = "$root/tb/$name.v $rtl/pcie_dl_cmsm.v"
     else if ( $name == tb_pcie_dl_fc ) then

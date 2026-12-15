@@ -18,7 +18,8 @@
 //   * 128b/130b, an Ordered Set Block (sync header 01b), byte 0:
 //       1Eh / 2Dh TS1 / TS2 (TS1 parity of symbol 9 bit 7 checked),
 //       66h EIOS, 00h EIEOS (pattern for the rate checked), AAh / 99h SKP of
-//       8 to 24 symbols ending E1h + 3 LFSR bytes, 55h FTS, E1h SDS
+//       8 to 24 symbols ending E1h + 3 LFSR bytes (or 78h + 3 bytes for a
+//       Control SKP, os_skp_ctl = 1), 55h FTS, E1h SDS
 //   * os_valid pulses once per ordered set with os_kind and the fields;
 //     os_ok = 0 when a TS1/TS2 identifier, the TS1 parity or a fixed pattern
 //     does not match (the LTSSM ignores such ordered sets). os_bad pulses
@@ -59,7 +60,8 @@ module pcie_pl_os_rx (
     output reg  [7:0]  os_sym8,
     output reg  [7:0]  os_sym9,
     output reg  [2:0]  os_skp_len,        // 8b/10b: number of SKP symbols
-    output reg  [23:0] os_skp_tail        // 128b/130b: the 3 bytes after SKP_END
+    output reg  [23:0] os_skp_tail,       // 128b/130b: the 3 bytes after SKP_END
+    output reg         os_skp_ctl         // 128b/130b: Control SKP (SKP_END_CTL)
 );
 
     wire b128 = (rate >= `PCIE_RATE_8G);
@@ -123,7 +125,7 @@ module pcie_pl_os_rx (
             os_link <= 8'd0; os_link_pad <= 1'b0; os_lane <= 8'd0; os_lane_pad <= 1'b0;
             os_n_fts <= 8'd0; os_rate_id <= 8'd0; os_train_ctl <= 8'd0; os_ts_eq <= 1'b0;
             os_sym6 <= 8'd0; os_sym7 <= 8'd0; os_sym8 <= 8'd0; os_sym9 <= 8'd0;
-            os_skp_len <= 3'd0; os_skp_tail <= 24'd0;
+            os_skp_len <= 3'd0; os_skp_tail <= 24'd0; os_skp_ctl <= 1'b0;
         end else if (!b128) begin
             // =================== 8b/10b ===================
             if (rx_valid) begin
@@ -260,6 +262,7 @@ module pcie_pl_os_rx (
                             if (rx_data == `PCIE_OS128_SKPEND || rx_data == `PCIE_OS128_SKPCTL) begin
                                 skp_end_seen <= 1'b1;
                                 end_idx <= idx;
+                                os_skp_ctl <= (rx_data == `PCIE_OS128_SKPCTL);
                                 // SKP_END must come at 4*N, N = 1..5
                                 if (idx[1:0] != 2'b00) good <= 1'b0;
                             end else if (rx_data != skp128 || idx == 5'd20) begin

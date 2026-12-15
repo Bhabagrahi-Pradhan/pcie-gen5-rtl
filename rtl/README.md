@@ -55,13 +55,15 @@ endpoint function is rewritten here.
 | `../tb/pcie_pl_stub.v` | tb only: PL stand-in for one link direction with error injection (bit flip, Receiver Error, lost packet) |
 | `../tb/tb_pcie_dl_top.v` | two DLs over the stub: link up, feature exchange, FC, traffic with faults, link down/up |
 | `pcie_pl_os_tx.v` | PL: ordered set generator, one lane (TS1/TS2, EIOS, EIEOS, SKP incl. Control SKP, FTS, SDS; 8b/10b and 128b/130b) |
-| `pcie_pl_os_rx.v` | PL: ordered set parser, one lane, with identifier / parity / pattern checks |
+| `pcie_pl_os_rx.v` | PL: ordered set parser, one lane, with identifier / parity / pattern checks (Standard and Control SKP) |
 | `../tb/tb_pcie_pl_os.v` | self-checking OS generator/parser test against spec Tables 4-6 to 4-23 |
 | `pcie_pl_scr8b.v` | PL: 8b/10b scrambler/descrambler, one lane (spec 4.2.1.3): COM reset, SKP hold, K and ordered-set D symbols clear |
 | `pcie_pl_scr128b.v` | PL: 128b/130b scrambler/descrambler, one lane (spec 4.2.2.4): per-Lane seeds, TS / SKP / EIEOS / other OS block rules |
 | `../tb/tb_pcie_pl_scr.v` | self-checking scrambler test against spec Appendix C tables, plus scrambler-to-descrambler round trip |
 | `pcie_pl_tx.v` | PL: TX path for x1/x2/x4: packet buffer, 8b/10b framing (STP/SDP/END, Logical Idle) and 128b/130b Data Stream (STP/SDP/IDL/EDS tokens, sync headers), SKP schedule (Standard/Control), Data Parity, LTSSM ordered sets, per-lane scramblers |
 | `../tb/tb_pcie_pl_tx.v` | x1 and x4 at 2.5/8/16/32 GT/s: packets through a receiver model, tokens, EDS before every ordered set, SKP content and interval |
+| `pcie_pl_rx.v` | PL: RX path for x1/x2/x4: lane deskew, descrambling, ordered set reports per lane, 8b/10b and 128b/130b deframing to DL beats, framing / Receiver errors, Data Parity check |
+| `../tb/tb_pcie_pl_rx.v` | pcie_pl_tx -> skewed lanes -> pcie_pl_rx at x1 and x4, all rates: beats equal, K-symbol, payload, IDL and STP Token error injection |
 | `../tb/tb_pcie_tl_ep.v` | self-checking Verilog testbench (no UVM, no Python) |
 | `../tests/pcie_tl_ep/` | cocotb test: cocotbext `RootComplex` enumerates and drives the RTL |
 | `../sv/tl_ep_vip_top.sv` | VCS top: SIV VIP TL (RC) ↔ `siv_tl_cocotb_bridge` ↔ RTL EP |

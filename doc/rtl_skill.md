@@ -34,6 +34,7 @@ Spec references are to the PCI Express Base Specification Revision 5.0 v1.0.
   - [D1. Ordered sets](#d1-ordered-sets)
   - [D2. Scramblers](#d2-scramblers)
   - [D3. TX framing and SKP schedule](#d3-tx-framing-and-skp-schedule)
+  - [D4. RX: deskew, deframing and framing errors](#d4-rx-deskew-deframing-and-framing-errors)
 
 ---
 
@@ -496,4 +497,66 @@ Lessons:
   clock after `start`, so the start must be given while the last data word
   is still on the lanes.
 - The rate must not change while an ordered set is still in flight.
+
+### D4. RX: deskew, deframing and framing errors
+
+Files: `rtl/pcie_pl_rx.v`; `rtl/pcie_pl_os_rx.v` gains `os_skp_ctl`.
+Spec: 4.2.1.2, 4.2.2.2, 4.2.2.3.3, 4.2.2.3.4, 4.2.4.8, 4.2.7.2.
+Parameters: `NUM_LANES` (1, 2, 4), `SCRAMBLE_EN`, `DSK_AW` (deskew depth).
+
+The RX path mirrors the TX path in reverse:
+
+1. **Deskew.** Every lane writes its symbols into a small FIFO. While not
+   aligned, a lane drops symbols until a marker is at its head (8b/10b COM,
+   128b/130b `block_start`). When every lane shows a marker, all lanes are
+   popped together from then on. A marker on some lanes but not all, or a
+   FIFO overflow, is a deskew error and alignment starts again. A rate
+   change or `realign` also restarts it. Maximum skew = FIFO depth - 1.
+2. **Descramble** each lane with the D2 blocks (same seeds, `lfsr_init`
+   shared with TX).
+3. **Ordered sets.** One `pcie_pl_os_rx` per lane. Link and lane numbers
+   are reported per lane (the LTSSM needs them for width and lane
+   numbering); the other TS fields come from Lane 0.
+4. **Data Stream parser.** One Symbol Time (all lanes, Lane 0 first) is
+   handled per clock. The parser runs as a short sequence of blocking steps
+   inside one clocked `always` block, one step per lane, so a x4 Symbol
+   Time can close one packet and open the next in the same clock.
+   - 8b/10b: Logical Idle 00h is skipped. STP starts a TLP: the two
+     sequence bytes become beat 0 (`{seq bytes, 16'h0}`, keep 1100b), then
+     each 4 bytes is a DW. The last DW is held back until END (last beat)
+     or EDB (last beat, nullified) arrives. SDP + 6 bytes + END gives the
+     two DLLP beats. Ordered sets (COM ...) are skipped by their length:
+     16 for TS1, TS2 and EIEOS, up to the last SKP for SKP, 4 for EIOS and
+     FTS. Anything else is a Receiver Error; a packet the DL has already
+     started is closed with `pl2dl_err` so the DL Naks it.
+   - 128b/130b: the Data Stream starts with the Data Block after SDS.
+     Tokens are decoded from the byte stream: IDL, SDP, STP (Frame CRC,
+     Frame Parity, Length checks), EDB, EDS. The STP Token gives beat 0
+     and the TLP length, so the parser counts DWs instead of looking for an
+     END. The TLP's last DW is held until the next byte shows whether an
+     EDB follows (then the TLP is passed as nullified).
+   - Block checks: Data Block after EDS, Ordered Set Block without EDS,
+     SKP followed by another Ordered Set Block, Ordered Set Block after
+     SDS, undefined sync header, and lanes that disagree. All are Framing
+     Errors: report, close the packet with `pl2dl_err`, stop the Data
+     Stream until the next SDS. A SKP after EDS keeps the stream; EIOS or
+     EIEOS ends it.
+5. **Beat FIFO.** The DL cannot stall the PL, but one Symbol Time can
+   finish two beats (for example the two DLLP beats). An 8-entry FIFO sends
+   them one per clock.
+6. **Data Parity.** XOR of the received (still scrambled) Data Block bytes
+   per lane, compared with the SKP parity bit after a Data Block. A
+   mismatch pulses `parity_err` for that lane; it is a Lane Error Status
+   event, not a Receiver Error. Reset as on the TX side. At 16.0 GT/s and
+   up only a Control SKP resets it, so one bad bit can be reported by a
+   Standard SKP and again by the next Control SKP.
+
+Lessons:
+
+- A TLP has at least 3 header DWs, so the smallest STP Length is 5 (token +
+  3 + LCRC). Lengths 2 to 4 are a permitted Framing Error check.
+- Keep the parser's working state as blocking variables in one clocked
+  block when one clock carries several symbols; it keeps the per-lane
+  steps readable and the result is the same as an unrolled combinational
+  chain.
 
