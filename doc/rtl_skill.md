@@ -1,0 +1,369 @@
+# rtl_skill.md: how this PCIe Gen5 RTL is built, step by step
+
+This file records the steps taken to build the RTL, in the order they were
+done, so the same method can be repeated for the rest of the design or for a
+new one. It covers the RTL only: the register model, the VIP and the
+testbenches are documented elsewhere.
+
+Every step adds its own section here in the same pull request as its code,
+and `rtl/README.md` is updated in that pull request too.
+
+Spec references are to the PCI Express Base Specification Revision 5.0 v1.0.
+
+---
+
+## Contents
+
+- [0. Method used for every step](#0-method-used-for-every-step)
+- [Part A: ground work](#part-a-ground-work)
+  - [A1. Architecture and decisions](#a1-architecture-and-decisions)
+  - [A2. Coding conventions](#a2-coding-conventions)
+  - [A3. Global defines and parameter check](#a3-global-defines-and-parameter-check)
+- [Part B: Transaction Layer](#part-b-transaction-layer)
+  - [B1. Starting point: the existing TL Endpoint](#b1-starting-point-the-existing-tl-endpoint)
+  - [B2. TL to DL interface and the TX flow-control gate](#b2-tl-to-dl-interface-and-the-tx-flow-control-gate)
+- [Part C: Data Link Layer](#part-c-data-link-layer)
+  - [C1. LCRC and DLLP CRC](#c1-lcrc-and-dllp-crc)
+  - [C2. DLLP builder and checker](#c2-dllp-builder-and-checker)
+  - [C3. DLCMSM and Data Link Feature Exchange](#c3-dlcmsm-and-data-link-feature-exchange)
+  - [C4. Flow Control](#c4-flow-control)
+  - [C5. TX path and retry buffer](#c5-tx-path-and-retry-buffer)
+  - [C6. RX path](#c6-rx-path)
+  - [C7. DL top](#c7-dl-top)
+- [Part D: Physical Layer](#part-d-physical-layer)
+  - [D1. Ordered sets](#d1-ordered-sets)
+
+---
+
+## 0. Method used for every step
+
+1. **Pick one block** with a clear boundary. One module per file, named
+   `pcie_<layer>_<block>.v`.
+2. **Read the spec section first** and list every rule the block must follow.
+   Put that list in the file header under "What it does", with the section
+   and table numbers, before writing logic.
+3. **Fix the interface** with the blocks around it: signal names, beat
+   format, which side owns which counter, and the timing of every pulse
+   (combinational or registered, one clock or held).
+4. **Write the RTL** in the house style (A2). Registered outputs unless the
+   interface says otherwise, one `always @(posedge clk)` per register group,
+   `function` blocks for packing and arithmetic.
+5. **Keep every limit visible.** Anything not built yet is a parameter, a
+   reserved value that fails elaboration, or a line in the header's limits.
+6. **Verify the block on VCS** before it goes into a PR, then document it
+   here and in `rtl/README.md`.
+
+Lessons that apply everywhere (each one came from a real bug in this design):
+
+- One register, one `always` block. Two blocks writing the same register
+  simulate in some tools and fail in others ("multiple drivers").
+- Size every intermediate. `wr_ptr - rd_ptr` in a 32-bit context never wraps,
+  so a "buffer full" test built on it is never true. Declare the difference
+  as a wire of the pointer width plus one bit.
+- CRC fields have a bit order of their own (C1). Read the field mapping
+  table, not just the polynomial.
+- Pure Verilog-2001: no casts, no `logic`, no fractional delays in RTL.
+
+---
+
+## Part A: ground work
+
+### A1. Architecture and decisions
+
+File: `doc/architecture.md`.
+
+Before any code, the whole stack was written down: block diagram, the three
+layer interfaces, register spaces, EP and RC roles, and the open decisions.
+The decisions that shape the RTL:
+
+| ID | Decision | Effect on the RTL |
+| --- | --- | --- |
+| D1 | Data path width `DATA_W`, selected by `FLIT_MODE` | Non-flit (Gen1-5) 32 to 512 bits, one TLP per beat, default 32. Flit (Gen6) 256 or 512, reserved |
+| D2 | PL ends at a lane interface, not PIPE | Per lane: `data[7:0]`, `datak`, `sync_hdr[1:0]`, `block_start`, `valid`, `elec_idle`. Per link: `link_rate[2:0]`, `rx_detected`, `ltssm_state` |
+| D3 | PIPE and SerDes later | A future `pcie_pl_pipe_if.v` adapter sits outside the lane interface |
+| D4 | Register map in RALF | Every software-visible register is described once |
+| D6 | Port control registers in a VSEC at 0x260 | |
+| D8 | Technology-neutral RTL | Synthesis and timing, Compliance patterns and Loopback come at the end of the RTL phase |
+| D9 | Link widths follow `FLIT_MODE` | Non-flit x1, x2, x4, x8, x12, x16, x32. Flit x1, x2, x4, x8, x16 |
+| — | Dual role | One RTL, `PORT_TYPE` = EP or RC, both built together |
+| — | Terminology | "Lane" has the spec meaning: one TX and one RX differential pair |
+
+Still open: D5 (AXI application interface for RC), D7 (TL file renames).
+
+### A2. Coding conventions
+
+The DL and PL copy the style of the existing TL so that all three layers read
+the same way:
+
+- Banner header: module name, one-line purpose, an ASCII block diagram, a
+  "What it does" list with spec sections, then simplifications and limits.
+- `` `default_nettype none `` at the top, `` `default_nettype wire `` at the end,
+  `` `include "pcie_defines.vh" `` for shared constants.
+- `clk` and a synchronous active-high `rst`; every register in
+  `always @(posedge clk)` with `if (rst) ... else ...`.
+- State machines with `localparam` encodings and a short prefix.
+- Streams use `valid / data / last / ready` (+ `keep` where bytes can be
+  partial). A word moves on `valid && ready`.
+- Parameters in UPPER_CASE with the default explained in a comment.
+- Status as one-clock `err_*` pulses plus sticky flags.
+- Byte order as the TL: byte 0 of a header or packet in `[31:24]`.
+
+### A3. Global defines and parameter check
+
+Files: `rtl/pcie_defines.vh`, `rtl/pcie_param_check.v`.
+
+- `pcie_defines.vh` holds every shared constant: `` `PCIE_NON_FLIT_MODE `` (0)
+  and `` `PCIE_FLIT_MODE `` (1) with the same values as the VIP's mode
+  switch, port types, FC types, and later the PL rates, K symbols, sync
+  headers and ordered set identifiers.
+- Verilog-2001 has no `$error`. `pcie_param_check` instantiates a module that
+  does not exist when a parameter is illegal, so elaboration stops with a
+  name that says what is wrong, for example
+  `pcie_param_error_NUM_LANES_illegal`. It checks `FLIT_MODE` (flit is
+  reserved), `DATA_W` and `NUM_LANES` against D1 and D9, and `DATA_W_IMPL`,
+  the widths the instantiating block really supports today.
+
+---
+
+## Part B: Transaction Layer
+
+### B1. Starting point: the existing TL Endpoint
+
+Files: `rtl/pcie_tl_ep.v`, `pcie_tl_ep_core.v`, `pcie_tl_ep_cfg.v`,
+`pcie_tl_fifo.v`, `pcie_tl_ep_ram.v`.
+
+The repository started from a Verilog-2001 TL Endpoint: a 32-bit DW stream,
+RX FIFO, TLP decode with BAR match, completion builder (MPS and RCB split),
+Type 0 configuration space with PM, MSI and PCIe capabilities, and one RAM
+per BAR. Its style became the template in A2. Finishing the TL (RC role,
+AER, messages, wider data) is a later step.
+
+### B2. TL to DL interface and the TX flow-control gate
+
+Files: `rtl/pcie_tl_fc_gate.v`, changes in `rtl/pcie_tl_ep*.v`.
+Spec: 2.6.1.2, Table 2-45, 2.9.1, 3.4.2.
+
+What was done:
+
+1. **Port names follow the DL view**: `dl2tl_*` for received TLPs,
+   `tl2dl_*` for TLPs to send, one DW per clock with `last`.
+2. **DL_Up / DL_Down**: `dl_up` from the DL. This is an Upstream Port, so
+   DL_Down resets the whole TL (2.9.1), and `dl2tl_ready` is 0 while down.
+3. **Flow-control gate** (`pcie_tl_fc_gate`): keeps CREDITS_CONSUMED for
+   PH, PD, NPH, NPD, CplH, CplD and applies the Transmitter Gate equation
+   `(CREDIT_LIMIT - (CREDITS_CONSUMED + required)) mod 2^FS <= 2^FS / 2`
+   for both header and data credits of the TLP's type. Field Size comes
+   from the scale (Table 2-45). A type advertised infinite is never gated.
+   `req` is held until `grant`; `grant` is combinational. Each completion
+   and MSI is checked once before its first DW.
+4. **Credit release**: `fc_rel_valid/type/data` pulses once per consumed RX
+   TLP (1 header credit plus the data credits), so the DL can return
+   credits with UpdateFC.
+5. **Parameters**: `FLIT_MODE`, `DATA_W` (32 for now), `NUM_LANES` (also
+   Max Link Width) replace the old `MAX_LINK_WIDTH`, checked by
+   `pcie_param_check`.
+
+---
+
+## Part C: Data Link Layer
+
+The DL was built bottom-up: CRCs, then DLLPs, then the state machine, flow
+control, TX, RX and finally the top. Each block has its own file and is
+complete on its own, so the top only wires them.
+
+DL beat format (used between DL and PL in both directions):
+
+- TLP: `{4'b0, seq[11:0], 16'h0}` with `keep = 1100b`, then the TLP DWs,
+  then the LCRC on the `last` beat.
+- DLLP: DW0 (`keep = 1111b`), then `{CRC16, 16'h0}` (`keep = 1100b`, `last`).
+- `is_dllp` selects SDP or STP framing in the PL.
+
+### C1. LCRC and DLLP CRC
+
+Files: `rtl/pcie_dl_crc32.v`, `rtl/pcie_dl_crc16.v`.
+Spec: 3.6.2.1 (Figure 3-16, Table 3-6), 3.5.2 (Figure 3-13, Table 3-5).
+
+- LCRC: polynomial 04C1_1DB7h, seed FFFF_FFFFh, 1 to 4 bytes per clock,
+  over `{4'b0, seq}` followed by the TLP. `crc_field_next` includes this
+  clock's bytes; `crc_field` is everything before.
+- DLLP CRC: polynomial 100Bh, seed FFFFh, purely combinational over the 4
+  DLLP bytes.
+- **Bit order (the part that is easy to get wrong):** bytes are processed
+  in order, each byte bit 0 first. The remainder is complemented and **each
+  result byte is bit-reversed into the field**: result bit 0 goes to field
+  bit 7, bit 8 to field bit 15, and so on. `field[31:24]` (LCRC) or
+  `field[15:8]` (CRC16) is the first byte sent. Example: Ack with sequence
+  0 has CRC field B362h. Returning `~crc` without the reversal gives CD46h,
+  which is wrong.
+- A nullified TLP uses `~crc_field`.
+
+### C2. DLLP builder and checker
+
+File: `rtl/pcie_dl_dllp.v`. Spec: 3.5, Table 3-3, Figures 3-5 to 3-12.
+
+- Build side (combinational): Ack, Nak, InitFC1/InitFC2/UpdateFC (P, NP,
+  Cpl, VC0-7), PM, Data_Link_Feature, Vendor and NOP. Reserved fields are 0.
+  Outputs DW0 and the CRC field from C1.
+- Check side (one clock): CRC check first; a bad CRC gives only
+  `rx_bad_dllp`. A good DLLP becomes one pulse on the matching `rx_*`
+  output. Reserved and MR-IOV encodings give `rx_unsup`. NOP is dropped.
+- FC fields stay raw here (HdrFC 8 bits, DataFC 12 bits, two scale fields);
+  scaling belongs to the FC block, which knows the negotiated scale.
+- Layout on the bus, byte 0 in `[31:24]`: FC = `[26:24]` VC,
+  `[23:22]` HdrScale, `[21:14]` HdrFC, `[13:12]` DataScale, `[11:0]` DataFC.
+
+### C3. DLCMSM and Data Link Feature Exchange
+
+File: `rtl/pcie_dl_cmsm.v`. Spec: 3.2, 3.2.1, 3.3.
+Parameters: `FEAT_SUPPORT`, `SURPRISE_DOWN_CAP`, `FEAT_TX_INTERVAL`.
+
+- States DL_Inactive, DL_Feature, DL_Init, DL_Active (2-bit encodings in
+  `pcie_defines.vh`).
+- DL_Inactive while LinkUp = 0; `dl_inactive` tells every other DL block to
+  clear (retry buffer, sequence numbers, FC).
+- DL_Feature: Feature DLLP requested at once and every `FEAT_TX_INTERVAL`
+  clocks, timer paused while the LTSSM is in Recovery or Configuration
+  (`pl_timer_hold`). Leaves on InitFC1, MRInit or a Feature DLLP with
+  Feature Ack.
+- DL_Init: starts FC init. `dl_up` = DL_Active, or DL_Init once FC_INIT2 is
+  reached.
+- Surprise Down: one pulse when LinkUp drops in DL_Active, if
+  `SURPRISE_DOWN_CAP` and no blocking case (`sd_block`, latched for the
+  whole DL_Active period).
+- `scaled_fc_active` = local and remote Scaled FC bit, remote valid.
+
+### C4. Flow Control
+
+File: `rtl/pcie_dl_fc.v`. Spec: 2.6.1, 3.4, 3.4.2, Table 3-4.
+Parameters: `ADV_PH/PD/NPH/NPD/CPLH/CPLD` (0 = infinite),
+`ADV_HDR_SCALE`, `ADV_DATA_SCALE`, `INIT_TX_INTERVAL`, `UPD_INTERVAL`.
+
+- FC_INIT1 and FC_INIT2 send the set P, NP, Cpl in that order through the
+  TX arbiter (`init_tx_due/type`, answered by `init_tx_done`), repeated
+  every `INIT_TX_INTERVAL`. FI1 when all three types are recorded, FI2 on
+  any InitFC2, UpdateFC or TLP.
+- Partner CREDIT_LIMITs for the TL gate: 0 at init means infinite.
+  Scaled values are shifted out (<< 0 / 2 / 4). UpdateFC moves a limit by
+  `(new - old) mod 2^FS`. Limits are kept modulo 2^12 (header) and 2^16
+  (data), the largest Field Sizes, so the TL gate always uses scale 11b and
+  one modulus works for every type.
+- Own CREDITS_ALLOCATED grows with the TL's `fc_rel_*`. UpdateFC is
+  scheduled on every release of a non-infinite type and every
+  `UPD_INTERVAL` while in L0.
+- Receiver Overflow: CREDITS_RECEIVED against CREDITS_ALLOCATED; an
+  overflowing TLP is reported and not counted.
+- Optional FCPE checks: UpdateFC non-zero for an infinite type, or a scale
+  that differs from InitFC.
+
+### C5. TX path and retry buffer
+
+Files: `rtl/pcie_dl_tx.v`, `rtl/pcie_dl_replay.v`. Spec: 3.6.2, 3.5.
+Parameters: `RB_AW`, `MAX_TLP_DW`, `TAB_AW`, `REPLAY_LIMIT`.
+
+- Arbitration at each packet boundary, highest first: **Nak, Ack, InitFC,
+  UpdateFC, replay, new TLP, Feature DLLP**. A packet always finishes once
+  started.
+- New TLP only when FC init is done and the retry buffer allows it: the
+  sequence beat, the TL DWs passed straight through, then the LCRC. Every
+  word is also written to the retry buffer.
+- DLLP: the request is granted, the fields latched, then sent as two beats.
+- Retry buffer: NEXT_TRANSMIT_SEQ, ACKD_SEQ, end pointer per sequence
+  number. `tlp_ok` drops on the Tx SEQ stall equation, too little free
+  space, too many outstanding TLPs, or a pending replay.
+- Ack/Nak per Figure 3-18: an unknown sequence number is a DLLP protocol
+  error; a newer one purges, reloads ACKD_SEQ and resets REPLAY_NUM and the
+  timer; a Nak then starts a replay.
+- Replay on Nak or REPLAY_TIMER expiry. REPLAY_NUM rolling over 11b to 00b
+  raises the rollover error and asks the PL to retrain; the replay then
+  waits until the link has been through Recovery.
+- Lessons: the pointers and the replay request were first written from two
+  `always` blocks (multiple drivers) and were merged into one; a timeout
+  during a replay must stay pending; the replay request is gated so it
+  waits for the retrain.
+
+### C6. RX path
+
+File: `rtl/pcie_dl_rx.v`. Spec: 3.6.3.1, Figure 3-19.
+Parameters: `RXB_AW`, `ACK_LIMIT`.
+
+- Checks in the order of Figure 3-19: Receiver Error, nullified, LCRC,
+  duplicate (`(NEXT_RCV_SEQ - seq) mod 4096 <= 2048`, Ack at once), out of
+  sequence (Bad TLP + Nak), expected (forward, NEXT_RCV_SEQ + 1).
+- Store-and-forward: words are written as they arrive and committed only
+  when the TLP passes; otherwise the write pointer is rewound. A full buffer
+  drops the TLP with a Nak so the partner replays it.
+- Ack after `ACK_LIMIT` clocks with unacknowledged TLPs, or at once for a
+  duplicate. A Nak is scheduled only when NAK_SCHEDULED is clear.
+- TLP type and credits go to the FC block for the Receiver Overflow check.
+- Lesson: "buffer full" must use a difference of pointer width + 1
+  (`[RXB_AW:0] used`), see section 0.
+
+### C7. DL top
+
+File: `rtl/pcie_dl_top.v`. Spec: chapter 3, 4.1, 4.2.
+
+- Wires cmsm, fc, tx, replay, dllp and rx. TL ports are those of
+  `pcie_tl_ep` (B2); PL ports use the DL beat format above plus
+  `pl_link_up`, `pl_timer_hold`, `pl2dl_err`.
+- TLPs pass only after FC init for VC0 (`tlp_en`).
+- `fc_hdr_scale` / `fc_data_scale` to the TL are always 11b (see C4).
+- PM and Vendor DLLPs are passed out for the PM logic of a later step.
+
+---
+
+## Part D: Physical Layer
+
+PL plan (approved): D1 ordered sets, D2 scramblers, D3 TX framing and SKP
+schedule, D4 RX alignment, deframing and deskew, D5 LTSSM part A (Detect to
+L0, Disabled, Hot Reset), D6 LTSSM part B (Recovery and speed change, L0s,
+L1, L2), D7 equalization, D8 PL top. Common rules for the PL:
+
+- One clock, one symbol (8b/10b) or one byte (128b/130b) per lane per
+  clock. Per-lane blocks are written for one lane and instantiated
+  `NUM_LANES` times.
+- 8b/10b symbols travel as `data[7:0]` + `datak`; encoding to 10 bits is
+  outside the lane interface (D2).
+- Sync header values as written in spec 4.2.2.1: **10b = Data Block,
+  01b = Ordered Set Block** (`` `PCIE_SH_DATA ``, `` `PCIE_SH_OS ``).
+- `NUM_LANES` maximum follows `FLIT_MODE` (non-flit 32, flit 16).
+
+### D1. Ordered sets
+
+Files: `rtl/pcie_pl_os_tx.v`, `rtl/pcie_pl_os_rx.v`, additions to
+`rtl/pcie_defines.vh`. Spec: 4.2.4.1, 4.2.4.4 to 4.2.4.7, 4.2.7,
+Tables 4-6 to 4-23.
+
+Defines added: rates `` `PCIE_RATE_2G5 `` to `` `PCIE_RATE_32G `` (0 to 4),
+K symbols (COM BCh, STP FBh, SDP 5Ch, END FDh, EDB FEh, PAD F7h, SKP 1Ch,
+FTS 3Ch, IDL 7Ch, EIE FCh), TS identifiers (4Ah, 45h), sync headers,
+128b/130b identifiers (TS1 1Eh, TS2 2Dh, EIOS 66h, EIEOS 00h, SKP AAh / 99h
+at 32 GT/s, SKP_END E1h, SKP_END_CTL 78h, FTS 55h, SDS E1h) and the ordered
+set kinds `` `PCIE_OS_TS1 `` to `` `PCIE_OS_SDS ``.
+
+Generator `pcie_pl_os_tx` (one lane, registered outputs):
+
+- `start` + `kind` + `rate` + fields (link and lane number or PAD, N_FTS,
+  rate identifier, training control, EQ symbols, SKP LFSR). Taken when
+  `can_start` (idle or on the last symbol), so ordered sets can run back to
+  back.
+- 8b/10b: TS1/TS2 16 symbols, EIOS / SKP / FTS 4 symbols, EIEOS 16.
+- 128b/130b: every set is a 16-byte block with sync header 01b and
+  `block_start` on byte 0. TS1 symbol 9 bit 7 is the even parity of symbols
+  6 to 9; TS2 symbols 7 to 15 are 45h.
+- EIEOS: runs of 00h / FFh whose length follows the rate (8, 16 or 32 bits
+  at 8, 16, 32 GT/s).
+- SKP (Table 4-22): 12 x AAh (99h at 32 GT/s), SKP_END, then byte 13 =
+  data parity after a Data Block or else ~LFSR[22], with LFSR[21:16], then
+  LFSR[15:8] and LFSR[7:0].
+- DC Balance symbols are not used; the identifier is always sent, which
+  the spec allows.
+
+Parser `pcie_pl_os_rx` (one lane):
+
+- Reports `os_valid`, `os_kind`, `os_ok` / `os_bad` and all fields (link,
+  lane, N_FTS, rate identifier, training control, EQ symbols, SKP length
+  and its LFSR tail).
+- Checks identifiers, TS1 parity, EIEOS and SDS patterns, and that SKP_END
+  is at a multiple of 4 bytes (SKP length 4N, N = 1 to 5).
+- An 8b/10b SKP set is reported at the next non-SKP symbol or after the
+  5th SKP. Data blocks are ignored.
