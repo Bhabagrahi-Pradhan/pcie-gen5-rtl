@@ -117,16 +117,20 @@ DL and PL follow these rules so that all three layers read the same way.
 
 All three follow the TL stream style. Data width is set by `DATA_W` **[D1]**.
 
-### 4.1 TL ↔ DL
+### 4.1 TL ↔ DL (implemented in PR 4, names as in `rtl/pcie_tl_ep.v`)
 
 | Signal | Dir (from TL) | Meaning |
 | --- | --- | --- |
-| `tl2dl_valid/data/last/ready` | out | TLP to send (header, data, optional ECRC). The DL adds the sequence number and LCRC |
-| `tl2dl_keep` | out | DW enables on the last beat (only when `DATA_W > 32`) |
+| `tl2dl_valid/data/last/ready` | out | TLP to send (header, data, optional ECRC), one DW per clock. The DL adds the sequence number and LCRC |
 | `dl2tl_valid/data/last` | in | Received TLP after the LCRC and sequence checks. The DL drops bad TLPs, so the TL sees only good ones |
-| `fc_cred_*` | in | Credit limits from the link partner (from the DL). The TL gates TX on these (§2.6.1.1) |
-| `fc_rel_valid/type/hdr/data` | out | Credits released by the TL as it consumes RX TLPs. This replaces today's `fc_rel_*`, which has no header count |
-| `dl_up` | in | DL_Up / DL_Down (§3.2). The TL resets its state when the link goes down |
+| `dl2tl_ready` | out | RX FIFO space; 0 while DL_Down. The DL need not honour it when the FIFO covers the advertised credits |
+| `dl2tl_overflow` | out | Sticky: the RX FIFO overflowed |
+| `fc_lim_ph/pd/nph/npd/cplh/cpld` | in | CREDIT_LIMIT per type in normal FC units (12-bit header, 16-bit data). The TL gates TX on these (§2.6.1.2) |
+| `fc_inf[5:0]` | in | Type advertised as infinite: `{cpld, cplh, npd, nph, pd, ph}` |
+| `fc_hdr_scale`, `fc_data_scale` | in | Scaled FC values; select [Field Size] (Table 2-45) |
+| `fc_rel_valid/type/data` | out | One pulse per consumed RX TLP: 1 header credit plus `fc_rel_data` data credits of type `fc_rel_type` (0 P, 1 NP, 2 Cpl) |
+| `dl_up` | in | DL_Up / DL_Down (§3.2). For an Upstream Port, DL_Down resets the TL (§2.9.1) |
+| `tl2dl_keep` | out | Reserved for `DATA_W > 32` (not present while `DATA_W = 32`) |
 
 ### 4.2 DL ↔ PL
 
