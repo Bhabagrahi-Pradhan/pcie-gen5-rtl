@@ -21,10 +21,10 @@ Base Specification Revision 5.0 v1.0.
 | Synthesizable Verilog | Verilog-2001, the same style as the existing TL (§2) |
 | Simulator | Synopsys VCS |
 
-Out of scope for now: Gen6 flit mode (the `FLIT_MODE` parameter is reserved, §1.2), PIPE and the electrical sub-block / SerDes. The PL ends at a simple lane interface (§4.3), and a PIPE or SerDes adapter can be added later without changing the PL logic,
+Out of scope for now: Gen6 flit mode (the `FLIT_MODE` parameter is reserved, §1.1), PIPE and the electrical sub-block / SerDes. The PL ends at a simple lane interface (§4.3), and a PIPE or SerDes adapter can be added later without changing the PL logic,
 Gen6 (PAM4, FLIT mode), SR-IOV, multi-function devices, and switches.
 
-### 1.2 Flit mode and the global parameters
+### 1.1 Flit mode and the global parameters
 
 The RTL mirrors the VIP's mode switch `siv_pcie_cfg::siv_pcie_flit_mode` with a Verilog parameter, and the
 testbench sets both from the same value. `rtl/pcie_defines.vh` defines:
@@ -41,7 +41,7 @@ testbench sets both from the same value. `rtl/pcie_defines.vh` defines:
 
 Any other value, and `FLIT_MODE = 1` itself until Gen6 is built, stops elaboration with an error.
 
-### 1.1 Usage scenarios
+### 1.2 Usage scenarios
 
 ```
  Scenario A: verification against the VIP
@@ -294,7 +294,7 @@ If they exist somewhere, they should be added first, so that the TL baseline can
 
 | # | Question | Options | Recommendation |
 | --- | --- | --- | --- |
-| D1 | Datapath width and core clock | (a) Parameterised `DATA_W` (32 to 512), one TLP per beat, no straddling. (b) Keep 32-bit | **Decided 2026-12-15: (a)**, with the allowed range set by `FLIT_MODE` (§1.2). Default 32 for x1 |
+| D1 | Datapath width and core clock | (a) Parameterised `DATA_W` (32 to 512), one TLP per beat, no straddling. (b) Keep 32-bit | **Decided 2026-12-15: (a)**, with the allowed range set by `FLIT_MODE` (§1.1). Default 32 for x1 |
 | D2 | Where the VIP connects to the RTL | (a) PIPE. (b) Serial (needs a PHY model). (c) TLP stream (today's SIV bridge, TL only). (d) Direct lane interface | **Decided 2026-12-15: (d)**, the lane interface in §4.3. PIPE and SerDes come later |
 | D3 | PIPE version and architecture | (a) PIPE 5.x original. (b) PIPE 5.x SerDes | **Decided 2026-12-15: deferred.** No PIPE for now. The lane interface keeps room for either one through an adapter |
 | D4 | Register map source format | CSV, YAML, IP-XACT, or RALF | **Decided: RALF** (`ral/ralf/pcie_cfg.ralf`, PR 2), generated with Synopsys `ralgen` |
@@ -302,5 +302,5 @@ If they exist somewhere, they should be added first, so that the TL baseline can
 | D6 | Where the port control block lives | (a) BAR-mapped. (b) A vendor-specific extended capability (VSEC) in config space | **Decided: (b) VSEC at config offset 0x260** (PR 2) |
 | D7 | Renaming EP-specific TL files | Rename (for example `pcie_tl_ep_core.v` to `pcie_tl_core.v`) or keep the names | Rename when the file becomes dual-role, in its own commit, so history stays readable |
 | D8 | Target technology | ASIC or FPGA (which device?) | **Decided 2026-12-15:** technology-neutral RTL (no vendor primitives, RAMs behind wrapper modules, synchronous resets), verified against the SIV VIP on VCS. Synthesis and timing are deferred to a later milestone, in a separate thread at the end of RTL development, once a tool and target are available |
-| D9 | Max link width to support | x1 to x16 | **Decided 2026-12-15:** non-flit x1 to x32 (1, 2, 4, 8, 12, 16, 32), flit x1 to x16 without x12 (§1.2). The current VIP link is x1 |
+| D9 | Max link width to support | x1 to x16 | **Decided 2026-12-15:** non-flit x1 to x32 (1, 2, 4, 8, 12, 16, 32), flit x1 to x16 without x12 (§1.1). The current VIP link is x1 |
 | D10 | Order of the VIP PL update and the RTL connection | Update the VIP first, or connect the RTL to today's VIP | **Decided 2026-12-15:** the VIP PL is updated **first** (K/D flag, 128b/130b sync header and block start, rate, scrambling) in a separate thread. Only after that is the RTL connected to the VIP. RTL development continues in parallel |
