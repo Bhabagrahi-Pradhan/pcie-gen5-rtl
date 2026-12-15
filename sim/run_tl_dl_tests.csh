@@ -1,0 +1,49 @@
+#!/bin/csh -f
+# =============================================================================
+# run_tl_dl_tests.csh - compile and run the TL<->DL interface tests on VCS
+#
+# Usage, from the repository root on the VCS server:
+#   csh sim/run_tl_dl_tests.csh
+#
+# Each test is built in sim/out/<test>/ and prints "TB PASSED" or
+# "TB FAILED: n errors". A summary is printed at the end; the exit status
+# is the number of tests that did not pass.
+# =============================================================================
+if ( -f ~/setup.cshrc ) source ~/setup.cshrc
+
+set root = `pwd`
+set rtl  = $root/rtl
+set out  = $root/sim/out
+set fail = 0
+
+set tl_files = "$rtl/pcie_param_check.v $rtl/pcie_tl_fc_gate.v $rtl/pcie_tl_fifo.v $rtl/pcie_tl_ep_ram.v $rtl/pcie_tl_ep_cfg.v $rtl/pcie_tl_ep_core.v $rtl/pcie_tl_ep.v"
+
+foreach name ( tb_pcie_tl_fc_gate tb_pcie_tl_ep_dl_if )
+    if ( $name == tb_pcie_tl_fc_gate ) then
+        set files = "$root/tb/$name.v $rtl/pcie_tl_fc_gate.v"
+    else
+        set files = "$root/tb/$name.v $tl_files"
+    endif
+    set dir = $out/$name
+    rm -rf $dir
+    mkdir -p $dir
+    echo "==== ${name}: compile"
+    vcs -full64 +v2k -timescale=1ns/1ps +incdir+$rtl -top $name \
+        -Mdir=$dir/csrc -o $dir/simv -l $dir/compile.log $files >& /dev/null
+    if ( ! -x $dir/simv ) then
+        echo "==== ${name}: COMPILE FAILED (see $dir/compile.log)"
+        tail -20 $dir/compile.log
+        @ fail = $fail + 1
+        continue
+    endif
+    echo "==== ${name}: run"
+    ( cd $dir && ./simv -l run.log >& /dev/null )
+    set res = "`grep -h 'TB PASSED\|TB FAILED' $dir/run.log`"
+    if ( "$res" == "" ) set res = "NO RESULT (see $dir/run.log)"
+    echo "==== ${name}: $res"
+    grep -h "^ERROR" $dir/run.log | head -20
+    if ( "$res" != "TB PASSED" ) @ fail = $fail + 1
+end
+
+echo "==== SUMMARY: $fail test(s) did not pass"
+exit $fail
