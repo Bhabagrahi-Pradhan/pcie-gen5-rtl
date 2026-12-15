@@ -148,6 +148,8 @@ module pcie_pl_rx #(
     // =====================================================================
     localparam DD = 1 << DSK_AW;
     wire [NUM_LANES-1:0] h_v, h_mark, h_full, h_wait;
+    wire                 all_v    = &h_v;
+    wire                 all_mark = &h_mark;
     reg                  dsk_flush;       // empty all deskew FIFOs (after a deskew error)
     wire [12*NUM_LANES-1:0] h_e;          // {sh, bs, k, data} at each head
     reg  [NUM_LANES-1:0] rd;              // pop per lane
@@ -194,8 +196,6 @@ module pcie_pl_rx #(
         end
     endgenerate
 
-    wire all_v    = &h_v;
-    wire all_mark = &h_mark;
     wire any_mark = |(h_mark & h_v);
 
     always @(*) begin
