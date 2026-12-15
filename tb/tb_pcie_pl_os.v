@@ -9,7 +9,7 @@
 //      FTS bytes and K flags (Tables 4-6, 4-7, 4-10, 8b/10b SKP, FTS);
 //      parser fields and os_ok
 //   2. 5.0 GT/s EIEOS (Table 4-12)
-//   3. 128b/130b at 8, 16 and 32 GT/s: TS1 (parity), TS2, EIOS, EIEOS
+//   3. 128b/130b at 8, 16 and 32 GT/s: TS1 (parity), TS2, 128b/130b EQ TS2, EIOS, EIEOS
 //      patterns (Tables 4-13 to 4-15), SKP (Table 4-22, AAh / 99h), FTS
 //      (Table 4-17), SDS (Tables 4-18 / 4-19); sync header 01b and
 //      block_start on byte 0 only
@@ -234,6 +234,14 @@ module tb_pcie_pl_os;
             exp_os(`PCIE_OS_TS2, 1);
             if (!os_lpad) fail("128b TS2 PAD link");
             link_pad = 0;
+
+            ts_eq = 1; eq7 = 8'hB0;                  // 128b/130b EQ TS2: preset 6 in symbol 7
+            send(`PCIE_OS_TS2);
+            exp_sym(7, 8'hB0, 0);
+            for (i = 8; i < 16; i = i + 1) exp_sym(i, `PCIE_D_TS2, 0);
+            exp_os(`PCIE_OS_TS2, 1);
+            if (!os_ts_eq || os7 != 8'hB0) fail("128b EQ TS2 fields");
+            ts_eq = 0;
 
             send(`PCIE_OS_EIOS);
             exp_len(16); exp_block;

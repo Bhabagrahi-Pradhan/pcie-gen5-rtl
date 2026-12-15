@@ -26,7 +26,8 @@
 //     Maximum skew 2**DSK_AW - 1 Symbol Times.
 //   * Descrambling per lane with the same blocks as the TX side.
 //   * Ordered sets: pcie_pl_os_rx per lane; fields for every lane (link and
-//     lane numbers) and Lane 0 (the rest) go to the LTSSM.
+//     lane numbers, equalization symbols 6-9) and Lane 0 (the rest) go to
+//     the LTSSM.
 //   * 8b/10b Data Stream: Logical Idle (00h) ignored; STP ... END is a TLP,
 //     SDP + 6 bytes + END a DLLP; EDB ends a nullified TLP. A K symbol or
 //     length that breaks these rules is a Receiver Error (rx_err); a packet
@@ -105,11 +106,11 @@ module pcie_pl_rx #(
     output wire [7:0]               os_n_fts,       // Lane 0
     output wire [7:0]               os_rate_id,
     output wire [7:0]               os_train_ctl,
-    output wire                     os_ts_eq,
-    output wire [7:0]               os_sym6,
-    output wire [7:0]               os_sym7,
-    output wire [7:0]               os_sym8,
-    output wire [7:0]               os_sym9,
+    output wire [NUM_LANES-1:0]     os_ts_eq,       // per Lane
+    output wire [8*NUM_LANES-1:0]   os_sym6,        // per Lane (equalization fields)
+    output wire [8*NUM_LANES-1:0]   os_sym7,
+    output wire [8*NUM_LANES-1:0]   os_sym8,
+    output wire [8*NUM_LANES-1:0]   os_sym9,
 
     // ---- to the DL ----
     output reg                      pl2dl_valid,
@@ -250,8 +251,7 @@ module pcie_pl_rx #(
             wire [7:0] s8_d, s1_d;
             wire       s8_k, s8_v, s1_v, s1_bs;
             wire [1:0] s1_sh;
-            wire [7:0] n_fts, rate_id, tctl, y6, y7, y8, y9;
-            wire       ts_eq;
+            wire [7:0] n_fts, rate_id, tctl;
             wire [2:0] skp_len;
 
             pcie_pl_scr8b #(.SCRAMBLE_EN(SCRAMBLE_EN)) u_s8 (
@@ -281,14 +281,14 @@ module pcie_pl_rx #(
                 .os_link(os_link[8*l +: 8]), .os_link_pad(os_link_pad[l]),
                 .os_lane(os_lane[8*l +: 8]), .os_lane_pad(os_lane_pad[l]),
                 .os_n_fts(n_fts), .os_rate_id(rate_id), .os_train_ctl(tctl),
-                .os_ts_eq(ts_eq), .os_sym6(y6), .os_sym7(y7), .os_sym8(y8), .os_sym9(y9),
+                .os_ts_eq(os_ts_eq[l]), .os_sym6(os_sym6[8*l +: 8]), .os_sym7(os_sym7[8*l +: 8]),
+                .os_sym8(os_sym8[8*l +: 8]), .os_sym9(os_sym9[8*l +: 8]),
                 .os_skp_len(skp_len), .os_skp_tail(sk_tail[24*l +: 24]),
                 .os_skp_ctl(sk_ctl[l]));
 
             if (l == 0) begin : g_l0
                 assign os_n_fts = n_fts;  assign os_rate_id = rate_id;
-                assign os_train_ctl = tctl; assign os_ts_eq = ts_eq;
-                assign os_sym6 = y6; assign os_sym7 = y7; assign os_sym8 = y8; assign os_sym9 = y9;
+                assign os_train_ctl = tctl;
             end
         end
     endgenerate

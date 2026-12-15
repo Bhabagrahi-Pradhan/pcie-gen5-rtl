@@ -63,7 +63,8 @@
 //   * Nullified TLPs (EDB) are not sent: the DL never nullifies.
 //   * In OS mode the LTSSM must keep ordered sets coming; when none is
 //     requested the lanes show valid = 0.
-//   * One set of TS fields for all lanes except the Lane number.
+//   * One set of TS fields for all lanes except the Lane number and the
+//     equalization fields (symbols 6-9), which are per Lane.
 //   * SRIS SKP intervals and Lane Margining are not implemented.
 // =============================================================================
 `default_nettype none
@@ -100,10 +101,10 @@ module pcie_pl_tx #(
     input  wire [7:0]               rate_id,
     input  wire [7:0]               train_ctl,
     input  wire                     ts_eq,
-    input  wire [7:0]               eq_sym6,
-    input  wire [7:0]               eq_sym7,
-    input  wire [7:0]               eq_sym8,
-    input  wire [6:0]               eq_sym9,
+    input  wire [8*NUM_LANES-1:0]   eq_sym6,        // per Lane (equalization fields)
+    input  wire [8*NUM_LANES-1:0]   eq_sym7,
+    input  wire [8*NUM_LANES-1:0]   eq_sym8,
+    input  wire [7*NUM_LANES-1:0]   eq_sym9,
     output reg                      os_ack,         // pulse: requested set started
     output reg                      skp_sent,       // pulse: a SKP set started
     output wire                     data_active,    // Data Stream running
@@ -480,8 +481,8 @@ module pcie_pl_tx #(
                 .link_num(link_num), .link_pad(link_pad),
                 .lane_num(lane_num[8*l +: 8]), .lane_pad(lane_pad),
                 .n_fts(n_fts), .rate_id(rate_id), .train_ctl(train_ctl),
-                .ts_eq(ts_eq), .eq_sym6(eq_sym6), .eq_sym7(eq_sym7),
-                .eq_sym8(eq_sym8), .eq_sym9(eq_sym9),
+                .ts_eq(ts_eq), .eq_sym6(eq_sym6[8*l +: 8]), .eq_sym7(eq_sym7[8*l +: 8]),
+                .eq_sym8(eq_sym8[8*l +: 8]), .eq_sym9(eq_sym9[7*l +: 7]),
                 .skp_lfsr(lfsr128), .skp_after_data(os_after),
                 .skp_data_parity(par), .skp_ctl(os_ctl),
                 .busy(os_busy[l]), .can_start(os_can[l]), .done(os_done[l]),

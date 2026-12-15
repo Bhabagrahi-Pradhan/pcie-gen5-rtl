@@ -707,3 +707,83 @@ Lessons:
   not, so deskew on the SKP that follows them.
 - Every new LTSSM path finds bugs in the earlier blocks (ordered set
   parser, deskew), so run the older block tests again after each change.
+
+### D7. Equalization (8.0 GT/s and above)
+
+Files: `rtl/pcie_pl_ltssm.v` (Recovery.Equalization and the EQ TS2 /
+start_equalization_w_preset handling); `rtl/pcie_pl_tx.v` and
+`rtl/pcie_pl_rx.v` (equalization symbols 6-9 per Lane);
+`rtl/pcie_pl_os_tx.v` / `rtl/pcie_pl_os_rx.v` (128b/130b EQ TS2, preset in
+symbol 7).
+Spec: 4.2.3 (procedure, coefficient rules, preset encoding), 4.2.6.4.1
+(RcvrLock), 4.2.6.4.2 (Recovery.Equalization), 4.2.6.4.4 (RcvrCfg, EQ TS2),
+Table 8-1 (preset ratios).
+New parameters: `EQ_PH23`, `EQ_FS`, `EQ_LF`, `EQ_TRY`, `EQ_TX_SUP`,
+`EQ_RQ_US`. New inputs: `eq_ctl_8g` / `eq_ctl_16g` / `eq_ctl_32g` (Lane
+Equalization Control register fields), `dir_eq` (Perform Equalization),
+`eq_eval_done` / `eq_eval_fom`. New outputs: `eq_eval_start`,
+`eq_eval_preset`, `tx_preset`, `tx_coef`, `eq_status`.
+
+1. **Per-Lane fields.** Every Lane has its own preset and coefficients, so
+   the TS symbols 6-9 became per-Lane buses between the LTSSM and
+   `pcie_pl_tx` / `pcie_pl_rx`. The ordered set blocks gained the
+   128b/130b EQ TS2 (symbol 7 bit 7 set, preset in bits 6:3).
+2. **One rate at a time.** Recovery advertises rates only up to the lowest
+   rate not yet equalized (equalization_done per rate, cleared in Detect),
+   so a Link equalizes 8.0, then 16.0, then 32.0 GT/s, as 4.2.3 expects.
+3. **Announcing presets.** In Recovery.RcvrCfg before a change to a rate not
+   yet equalized, the Downstream Port sends EQ TS2 (8b/10b, for 8.0 GT/s)
+   or 128b/130b EQ TS2 with the Upstream Port's preset from its register.
+   The Upstream Port records the preset from eight such TS2 per Lane.
+   Recovery.RcvrCfg -> Recovery.Speed needs eight EQ TS2 on all Lanes. At
+   128b/130b the 128 TS2 sent after the first one received are not reset
+   by EIEOS (only the 8b/10b count of 32 is).
+4. **Starting setting.** Recovery.Speed sets start_equalization_w_preset
+   and loads the starting preset (Downstream Port: its register field;
+   Upstream Port: the preset received, or P4 if none or not supported, with
+   Reject Coefficient Values in Phase 0). If the rate was equalized before,
+   the kept setting for that rate is loaded instead. Recovery.RcvrLock goes
+   straight to Recovery.Equalization when the variable is set.
+5. **Phases.** One state, a phase register, and its own timer per phase:
+   - Downstream Port: 1 (EC 01b, FS / LF / post-cursor) -> 2 (answer) -> 3
+     (ask) -> RcvrLock. With `EQ_PH23` = 0 it goes from Phase 1 to RcvrLock.
+   - Upstream Port: 0 (EC 00b) -> 1 -> 2 (ask) -> 3 (answer) -> RcvrLock,
+     or 1 -> RcvrLock on eight TS1 with EC 00b.
+   - Timeouts (12 / 24 / 32 ms) go to Recovery.Speed with
+     successful_speed_negotiation = 0, back to the rate before Recovery.
+   - Recovery.RcvrLock -> RcvrCfg now also needs EC 00b in the TS1.
+6. **Answering.** Two identical TS1 with this phase's EC hold a request. A
+   supported preset (`EQ_TX_SUP`) or legal coefficients (rule 4 of 4.2.3.1:
+   pre-cursor <= FS/4, sum = FS, cursor - pre - post >= LF) are applied and
+   reflected; otherwise the request is reflected with Reject Coefficient
+   Values and the setting is not changed.
+7. **Asking.** Each preset of `EQ_TRY` is requested on all Lanes. Once two
+   TS1 reflect it (held at least 1 us, at most `EQ_RQ_US`), `eq_eval_start`
+   asks the PHY to judge the received signal; `eq_eval_fom` gives a figure
+   of merit per Lane. The best accepted preset per Lane (the partner's
+   starting preset if none) is requested last and kept. A rejected or
+   unanswered preset is never chosen.
+8. **Keeping settings.** On leaving Recovery.Equalization the setting in
+   use is stored for that rate and loaded again on a later change to it
+   without equalizing (for example 5.0 -> 32.0 GT/s after all rates were
+   equalized).
+9. **Status and redo.** `eq_status` holds the Phase 1/2/3 Successful and
+   Complete bits per rate. `dir_eq` (Perform Equalization) at 8.0 GT/s and
+   up takes the Downstream Port L0 -> RcvrLock -> Recovery.Equalization; the
+   Upstream Port follows on eight TS1 with EC not 00b.
+10. **Not done:** coefficient searches (presets only), equalization bypass
+    to 32.0 GT/s and No Equalization Needed, precoding, Retimer
+    Equalization Extend, Request Equalization / Quiesce Guarantee, the
+    Upstream Port's own 128b/130b EQ TS2, and the 1 ms rule for EQ TS2
+    seen on only some Lanes.
+
+Lessons:
+
+- Keep the TS symbols 6-9 in the "identical TS" compare: during
+  equalization they change while everything else stays the same.
+- Separate what is sent in the TS1 (reflected request, reject bit) from the
+  setting in use: a rejected request is reflected but not applied.
+- Clear the reflection counters when a new request goes out, or an older
+  reflection still counted is taken as the answer.
+- Read each spec count rule for both encodings: the "no EIEOS in between"
+  part of the RcvrCfg TS2 count applies to 8b/10b only.

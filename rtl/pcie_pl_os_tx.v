@@ -18,7 +18,8 @@
 //         TS1      1Eh, link, lane, N_FTS, rate id, training control,
 //                  symbols 6-9 from eq_sym6..9 with the even parity bit in
 //                  symbol 9 bit 7 (Table 4-6), 4Ah x 6
-//         TS2      2Dh, ..., symbol 6 from eq_sym6, 45h x 9
+//         TS2      2Dh, ..., symbol 6 from eq_sym6, 45h x 9 (a 128b/130b EQ
+//                  TS2, ts_eq = 1, has eq_sym7 in symbol 7)
 //         EIOS     66h x 16
 //         EIEOS    00h / FFh in runs of 8 / 16 / 32 bits for 8 / 16 / 32 GT/s
 //         SKP      12 x AAh (99h at 32 GT/s), E1h, then the Lane's LFSR
@@ -60,9 +61,9 @@ module pcie_pl_os_tx (
     input  wire [7:0]  n_fts,
     input  wire [7:0]  rate_id,           // TS symbol 4
     input  wire [7:0]  train_ctl,         // TS symbol 5
-    input  wire        ts_eq,             // 8b/10b EQ TS: symbol 6 = eq_sym6
+    input  wire        ts_eq,             // EQ TS: 8b/10b symbol 6 = eq_sym6; 128b/130b TS2 symbol 7 = eq_sym7
     input  wire [7:0]  eq_sym6,
-    input  wire [7:0]  eq_sym7,           // 128b/130b TS1 only
+    input  wire [7:0]  eq_sym7,           // 128b/130b TS1 (and EQ TS2)
     input  wire [7:0]  eq_sym8,
     input  wire [6:0]  eq_sym9,
     input  wire [22:0] skp_lfsr,          // Lane LFSR for the 128b/130b SKP
@@ -150,7 +151,7 @@ module pcie_pl_os_tx (
                 4'd4:    sym = s4;
                 4'd5:    sym = s5;
                 4'd6:    sym = s6;
-                4'd7:    sym = (k == `PCIE_OS_TS1) ? s7 : `PCIE_D_TS2;
+                4'd7:    sym = (k == `PCIE_OS_TS1 || eq) ? s7 : `PCIE_D_TS2;   // 128b/130b EQ TS2: preset
                 4'd8:    sym = (k == `PCIE_OS_TS1) ? s8 : `PCIE_D_TS2;
                 4'd9:    sym = (k == `PCIE_OS_TS1) ? {par, s9} : `PCIE_D_TS2;
                 default: sym = (k == `PCIE_OS_TS1) ? `PCIE_D_TS1 : `PCIE_D_TS2;
