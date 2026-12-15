@@ -47,6 +47,9 @@ endpoint function is rewritten here.
 | `../tb/tb_pcie_dl_tx.v` | self-checking TX / replay / Ack-Nak / arbitration test |
 | `pcie_dl_rx.v` | DL: TLP LCRC + sequence check, store-and-forward RX buffer, Ack/Nak scheduling, DLLP hand-off (spec 3.6.3) |
 | `../tb/tb_pcie_dl_rx.v` | self-checking RX checks / Ack-Nak / overflow / buffer-full test |
+| `pcie_dl_top.v` | DL top: wires cmsm, fc, tx, replay, dllp and rx; TL ports as spec 4.1, PL ports as spec 4.2 |
+| `../tb/pcie_pl_stub.v` | tb only: PL stand-in for one link direction with error injection (bit flip, Receiver Error, lost packet) |
+| `../tb/tb_pcie_dl_top.v` | two DLs over the stub: link up, feature exchange, FC, traffic with faults, link down/up |
 | `../tb/tb_pcie_tl_ep.v` | self-checking Verilog testbench (no UVM, no Python) |
 | `../tests/pcie_tl_ep/` | cocotb test: cocotbext `RootComplex` enumerates and drives the RTL |
 | `../sv/tl_ep_vip_top.sv` | VCS top: SIV VIP TL (RC) ↔ `siv_tl_cocotb_bridge` ↔ RTL EP |
