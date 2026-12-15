@@ -57,6 +57,9 @@ endpoint function is rewritten here.
 | `pcie_pl_os_tx.v` | PL: ordered set generator, one lane (TS1/TS2, EIOS, EIEOS, SKP, FTS, SDS; 8b/10b and 128b/130b) |
 | `pcie_pl_os_rx.v` | PL: ordered set parser, one lane, with identifier / parity / pattern checks |
 | `../tb/tb_pcie_pl_os.v` | self-checking OS generator/parser test against spec Tables 4-6 to 4-23 |
+| `pcie_pl_scr8b.v` | PL: 8b/10b scrambler/descrambler, one lane (spec 4.2.1.3): COM reset, SKP hold, K and ordered-set D symbols clear |
+| `pcie_pl_scr128b.v` | PL: 128b/130b scrambler/descrambler, one lane (spec 4.2.2.4): per-Lane seeds, TS / SKP / EIEOS / other OS block rules |
+| `../tb/tb_pcie_pl_scr.v` | self-checking scrambler test against spec Appendix C tables, plus scrambler-to-descrambler round trip |
 | `../tb/tb_pcie_tl_ep.v` | self-checking Verilog testbench (no UVM, no Python) |
 | `../tests/pcie_tl_ep/` | cocotb test: cocotbext `RootComplex` enumerates and drives the RTL |
 | `../sv/tl_ep_vip_top.sv` | VCS top: SIV VIP TL (RC) ↔ `siv_tl_cocotb_bridge` ↔ RTL EP |
