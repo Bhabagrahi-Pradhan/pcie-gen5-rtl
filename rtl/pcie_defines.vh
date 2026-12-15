@@ -27,4 +27,24 @@
 `define PCIE_FC_NP         2'd1     // non-posted
 `define PCIE_FC_CPL        2'd2     // completion
 
+// DLLP kinds used by pcie_dl_dllp (build side)
+`define PCIE_DLLP_ACK      3'd0
+`define PCIE_DLLP_NAK      3'd1
+`define PCIE_DLLP_FC       3'd2     // InitFC1 / InitFC2 / UpdateFC
+`define PCIE_DLLP_PM       3'd3
+`define PCIE_DLLP_FEATURE  3'd4     // Data_Link_Feature
+`define PCIE_DLLP_VENDOR   3'd5
+`define PCIE_DLLP_NOP      3'd6
+
+// FC DLLP kinds
+`define PCIE_FCK_INIT1     2'd0
+`define PCIE_FCK_INIT2     2'd1
+`define PCIE_FCK_UPDATE    2'd2
+
+// PM DLLP types (low 3 bits of DLLP Type 0010 0xxx, spec Table 3-3)
+`define PCIE_PM_ENTER_L1   3'd0
+`define PCIE_PM_ENTER_L23  3'd1
+`define PCIE_PM_ASPM_L1    3'd3     // PM_Active_State_Request_L1
+`define PCIE_PM_REQ_ACK    3'd4     // PM_Request_Ack
+
 `endif
