@@ -96,7 +96,7 @@ module tb_pcie_pl_tx_unit #(
         .clk(clk), .rst(rst),
         .rate(rate), .tx_mode(tx_mode), .scr_dis(1'b0), .lane_seed(seeds),
         .lfsr_init(lfsr_init), .skp_en(skp_en), .flush(flush),
-        .os_req(os_req), .os_kind(os_kind), .link_num(8'h00), .link_pad(1'b0),
+        .os_req(os_req), .os_kind(os_kind), .os_skp_ctl(1'b0), .link_num(8'h00), .link_pad(1'b0),
         .lane_num(lnums), .lane_pad(1'b0), .n_fts(8'h20), .rate_id(8'h1E),
         .train_ctl(8'h00), .ts_eq(1'b0), .eq_sym6(8'h00), .eq_sym7(8'h00),
         .eq_sym8(8'h00), .eq_sym9(7'h00),

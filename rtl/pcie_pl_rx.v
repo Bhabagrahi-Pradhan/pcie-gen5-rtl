@@ -17,8 +17,13 @@
 //     lane drops symbols until a marker is at its head (8b/10b: COM;
 //     128b/130b: block_start); when every lane shows a marker the lanes are
 //     read together. A marker on some lanes but not all while aligned is a
-//     deskew error and alignment starts again. Maximum skew 2**DSK_AW - 1
-//     Symbol Times.
+//     deskew error: the FIFOs are emptied and alignment starts again. While
+//     not aligned, a lane whose FIFO fills while a marker waits at its head
+//     is emptied (that marker is older than the other lanes can reach, for
+//     example after a realign that came between the lanes' markers). With
+//     dsk_skp (Rx_L0s.FTS, 8b/10b) only a COM followed by SKP is a marker,
+//     because FTS repeat every 4 Symbols, less than the allowed skew.
+//     Maximum skew 2**DSK_AW - 1 Symbol Times.
 //   * Descrambling per lane with the same blocks as the TX side.
 //   * Ordered sets: pcie_pl_os_rx per lane; fields for every lane (link and
 //     lane numbers) and Lane 0 (the rest) go to the LTSSM.
@@ -79,6 +84,7 @@ module pcie_pl_rx #(
     input  wire [3*NUM_LANES-1:0]   lane_seed,
     input  wire                     lfsr_init,
     input  wire                     realign,        // drop deskew lock (e.g. new training)
+    input  wire                     dsk_skp,        // 8b/10b: lock only on a SKP Ordered Set (Rx_L0s.FTS)
 
     // ---- lane interface ----
     input  wire [8*NUM_LANES-1:0]   lane_rx_data,
@@ -141,7 +147,8 @@ module pcie_pl_rx #(
     // deskew
     // =====================================================================
     localparam DD = 1 << DSK_AW;
-    wire [NUM_LANES-1:0] h_v, h_mark;
+    wire [NUM_LANES-1:0] h_v, h_mark, h_full, h_wait;
+    reg                  dsk_flush;       // empty all deskew FIFOs (after a deskew error)
     wire [12*NUM_LANES-1:0] h_e;          // {sh, bs, k, data} at each head
     reg  [NUM_LANES-1:0] rd;              // pop per lane
     reg                  a_v;             // aligned output stage
@@ -155,12 +162,20 @@ module pcie_pl_rx #(
             reg [DSK_AW:0] wp, rp;
             wire           full = (wp[DSK_AW] != rp[DSK_AW]) && (wp[DSK_AW-1:0] == rp[DSK_AW-1:0]);
             assign h_v[l] = (wp != rp);
+            assign h_full[l] = full;
             assign h_e[12*l +: 12] = mem[rp[DSK_AW-1:0]];
+            // 8b/10b with dsk_skp: only a COM followed by SKP is a marker (the
+            // FTS repeat every 4 symbols, less than the allowed skew); a COM
+            // whose next symbol has not arrived yet holds the lane (h_wait)
+            wire [11:0]    nx  = mem[rp[DSK_AW-1:0] + 1'b1];
+            wire           n2  = ((wp - rp) >= 2);
+            wire           com = h_v[l] && h_e[12*l + 8] && h_e[12*l +: 8] == `PCIE_K_COM;
             assign h_mark[l] = h_v[l] && (b128 ? h_e[12*l + 9] :
-                               (h_e[12*l + 8] && h_e[12*l +: 8] == `PCIE_K_COM));
+                               (com && (!dsk_skp || aligned || (n2 && nx[8] && nx[7:0] == `PCIE_K_SKP))));
+            assign h_wait[l] = !b128 && dsk_skp && !aligned && com && !n2;
             always @(posedge clk) begin
                 ovf[l] <= 1'b0;
-                if (rst || realign || rate != rate_q) begin
+                if (rst || realign || rate != rate_q || dsk_flush) begin
                     wp <= 0; rp <= 0;
                 end else begin
                     if (lane_rx_valid[l]) begin
@@ -171,7 +186,9 @@ module pcie_pl_rx #(
                             wp <= wp + 1'b1;
                         end
                     end
-                    if (rd[l]) rp <= rp + 1'b1;
+                    if (!aligned && full && h_mark[l] && !(all_v && all_mark))
+                        rp <= wp;             // stale marker: more skew than the FIFO, empty the lane
+                    else if (rd[l]) rp <= rp + 1'b1;
                 end
             end
         end
@@ -183,16 +200,18 @@ module pcie_pl_rx #(
 
     always @(*) begin
         if (!aligned)
-            rd = h_v & ~h_mark | ((all_v && all_mark) ? {NUM_LANES{1'b1}} : {NUM_LANES{1'b0}});
+            rd = h_v & ~h_mark & ~h_wait | ((all_v && all_mark) ? {NUM_LANES{1'b1}} : {NUM_LANES{1'b0}});
         else
             rd = all_v ? {NUM_LANES{1'b1}} : {NUM_LANES{1'b0}};
     end
 
     always @(posedge clk) begin
         deskew_err <= 1'b0;
+        dsk_flush  <= 1'b0;
         rate_q <= rate;
         if (rst || realign || rate != rate_q) begin
             aligned <= 1'b0;
+            dsk_flush <= 1'b0;
             a_v <= 1'b0;
             a_e <= 0;
         end else begin
@@ -205,6 +224,7 @@ module pcie_pl_rx #(
             end else if (|ovf || (all_v && any_mark && !all_mark)) begin
                 aligned <= 1'b0;
                 deskew_err <= 1'b1;
+                dsk_flush  <= 1'b1;
             end else if (all_v) begin
                 a_v <= 1'b1; a_e <= h_e;
             end

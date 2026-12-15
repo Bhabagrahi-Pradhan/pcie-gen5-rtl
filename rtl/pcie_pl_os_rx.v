@@ -129,8 +129,9 @@ module pcie_pl_os_rx (
         end else if (!b128) begin
             // =================== 8b/10b ===================
             if (rx_valid) begin
-                // an 8b/10b SKP ends at the first non-SKP symbol
-                if (in_os && kd == `PCIE_OS_SKP && !(rx_datak && rx_data == `PCIE_K_SKP)) begin
+                // an 8b/10b SKP ends at the first non-SKP symbol (symbol 2 or later: at
+                // symbol 1 kd still holds the kind of the previous ordered set)
+                if (in_os && idx != 5'd1 && kd == `PCIE_OS_SKP && !(rx_datak && rx_data == `PCIE_K_SKP)) begin
                     os_skp_len <= nskp;
                     emit(`PCIE_OS_SKP, 1'b1);
                     in_os <= 1'b0;

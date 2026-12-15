@@ -637,3 +637,73 @@ Lessons:
   the kind registered one clock back, because the acknowledge arrives one
   clock after the start.
 
+
+### D6. LTSSM part B: speed change, L0s, L1, L2
+
+Files: `rtl/pcie_pl_ltssm.v`; small additions to `rtl/pcie_pl_tx.v`
+(`os_skp_ctl`: send a Control SKP when asked) and `rtl/pcie_pl_rx.v`
+(`dsk_skp`: deskew on SKP only); two fixes in step 1 and step 4 files.
+Spec: 4.2.6.4 (Recovery), 4.2.6.6 (L0), 4.2.6.7 (L0s), 4.2.6.8 (L1),
+4.2.6.9 (L2), 4.2.4.4 (EIEOS rules), 4.2.5 (Electrical Idle sequences).
+New parameters: `L0S_EN`, `TX_IDLE_MIN` (minimum Electrical Idle time in
+clocks before an exit). New inputs: `target_rate`, `dir_speed_change`
+(pulse), `dir_l0s`, `dir_l1`, `dir_l2` (levels, from the power management
+logic above).
+
+1. **Rates.** Two functions: `rates_upto` (the rate bits up to a limit) and
+   `common_rate` (highest rate both sides advertise). Recovery advertises
+   rates up to min(`MAX_RATE`, `target_rate`). A sticky flag records that
+   the partner advertised more than 2.5 GT/s since Detect, because during a
+   speed change the partner's TS may carry only its capped rates.
+2. **Speed change** (directed_speed_change, changed_speed_recovery,
+   successful_speed_negotiation flags as in the spec):
+   - L0 -> Recovery.RcvrLock when directed and the common rate differs from
+     the current one; RcvrLock sends TS1 with the speed change bit and sets
+     the flag on 8 such TS1 received.
+   - Recovery.RcvrCfg -> Recovery.Speed when 8 TS2 with the speed change bit
+     were received (latched, so a partner that leaves first is still seen)
+     and enough TS2 were sent after that (32 at 8b/10b, 128 at 128b/130b).
+   - Recovery.Speed: EIOSQ, wait for the last ordered set to leave, wait for
+     the partner's EIOS or Electrical Idle, change rate (common rate on
+     success, back to the L0 rate if the change failed, else 2.5 GT/s),
+     re-init the scramblers, wait 1 us (6 us after a failed change), then
+     Recovery.RcvrLock with a deskew realign.
+   - EIEOS before the first TS1 and after every 32 TS1/TS2 at 5.0 GT/s and
+     in 128b/130b, as 4.2.4.4 asks.
+3. **Control SKP at 16 GT/s and above:** before SDS the LTSSM asks
+   `pcie_pl_tx` for a Control SKP (`tx_os_skp_ctl`), then SDS.
+4. **L0s** (both directions are independent):
+   - Tx_L0s: EIOS (EIOSQ), Electrical Idle for at least `TX_IDLE_MIN`,
+     then exit: (EIEOS at 5.0 GT/s) N_FTS FTS, one SKP, back to data.
+   - Rx_L0s: EIOS -> Entry -> Idle (Electrical Idle) -> FTS on Electrical
+     Idle exit: realign, `dsk_skp` = 1 so the deskew locks only on the SKP
+     after the FTS, back to L0 when every lane sees that SKP. A timeout
+     from the partner N_FTS goes to Recovery.
+   - `ltssm_state` shows L0s while either direction is in L0s.
+5. **L1 and L2:** when directed, EIOSQ and Electrical Idle. L1 leaves to
+   Recovery after `TX_IDLE_MIN` on Electrical Idle exit or when no longer
+   directed. L2 goes to Detect (Upstream Port on Electrical Idle exit,
+   Downstream Port when no longer directed).
+6. **Fixes found by this step's test:**
+   - `pcie_pl_os_rx`: an old SKP symbol ended the next ordered set; the SKP
+     end check now ignores the first symbol of a new ordered set.
+   - `pcie_pl_rx` deskew: after a realign a lane could lock on a marker
+     older than the other lanes. While not aligned, a full lane whose head
+     is a marker is emptied; a deskew error empties all lanes.
+   - `pcie_pl_rx` deskew with `dsk_skp`: FTS repeat every 4 symbols, less
+     than the allowed lane skew, so locking on an FTS COM can pick the
+     wrong FTS on some lanes. In Rx_L0s.FTS only a COM followed by SKP is a
+     deskew marker.
+7. **What waits for later steps:** rates above 5.0 GT/s (they need
+   Equalization, D7; the 128b/130b paths are written but not exercised
+   yet), L1 PM Substates, Beacon, Extended Synch. At 5.0 GT/s Tx_L0s.FTS
+   sends a full EIEOS before the FTS, which covers the 4-8 EIE symbols.
+
+Lessons:
+
+- Latch a "received N" condition when the partner may leave the state
+  first; its EIOS clears the consecutive-TS counters.
+- A deskew marker must repeat less often than the maximum skew. FTS do
+  not, so deskew on the SKP that follows them.
+- Every new LTSSM path finds bugs in the earlier blocks (ordered set
+  parser, deskew), so run the older block tests again after each change.

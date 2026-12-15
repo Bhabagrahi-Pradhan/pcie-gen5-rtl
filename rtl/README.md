@@ -60,12 +60,12 @@ endpoint function is rewritten here.
 | `pcie_pl_scr8b.v` | PL: 8b/10b scrambler/descrambler, one lane (spec 4.2.1.3): COM reset, SKP hold, K and ordered-set D symbols clear |
 | `pcie_pl_scr128b.v` | PL: 128b/130b scrambler/descrambler, one lane (spec 4.2.2.4): per-Lane seeds, TS / SKP / EIEOS / other OS block rules |
 | `../tb/tb_pcie_pl_scr.v` | self-checking scrambler test against spec Appendix C tables, plus scrambler-to-descrambler round trip |
-| `pcie_pl_tx.v` | PL: TX path for x1/x2/x4: packet buffer, 8b/10b framing (STP/SDP/END, Logical Idle) and 128b/130b Data Stream (STP/SDP/IDL/EDS tokens, sync headers), SKP schedule (Standard/Control), Data Parity, LTSSM ordered sets, per-lane scramblers |
+| `pcie_pl_tx.v` | PL: TX path for x1/x2/x4: packet buffer, 8b/10b framing (STP/SDP/END, Logical Idle) and 128b/130b Data Stream (STP/SDP/IDL/EDS tokens, sync headers), SKP schedule (Standard/Control), Control SKP on LTSSM request, Data Parity, LTSSM ordered sets, per-lane scramblers |
 | `../tb/tb_pcie_pl_tx.v` | x1 and x4 at 2.5/8/16/32 GT/s: packets through a receiver model, tokens, EDS before every ordered set, SKP content and interval |
-| `pcie_pl_rx.v` | PL: RX path for x1/x2/x4: lane deskew, descrambling, ordered set reports per lane, 8b/10b and 128b/130b deframing to DL beats, framing / Receiver errors, Data Parity check |
+| `pcie_pl_rx.v` | PL: RX path for x1/x2/x4: lane deskew (SKP-only lock for L0s exit), descrambling, ordered set reports per lane, 8b/10b and 128b/130b deframing to DL beats, framing / Receiver errors, Data Parity check |
 | `../tb/tb_pcie_pl_rx.v` | pcie_pl_tx -> skewed lanes -> pcie_pl_rx at x1 and x4, all rates: beats equal, K-symbol, payload, IDL and STP Token error injection |
-| `pcie_pl_ltssm.v` | PL: LTSSM part A: Detect, Polling, Configuration (Link and Lane numbering), L0, Recovery without speed change, Disabled, Hot Reset; Downstream / Upstream Port by `PORT_TYPE` |
-| `../tb/tb_pcie_pl_ltssm.v` | Downstream Port <-> Upstream Port (LTSSM + TX + RX each) at x1 and x4: no receiver, Polling timeout, training to L0, data, retrain from both sides, Hot Reset, Disable, Disable Scrambling |
+| `pcie_pl_ltssm.v` | PL: LTSSM: Detect, Polling, Configuration (Link and Lane numbering), L0, Recovery with speed change (2.5/5.0 GT/s until Equalization), L0s, L1, L2, Disabled, Hot Reset; Downstream / Upstream Port by `PORT_TYPE` |
+| `../tb/tb_pcie_pl_ltssm.v` | Downstream Port <-> Upstream Port (LTSSM + TX + RX each) at x1 and x4: no receiver, Polling timeout, training to L0, data, retrain from both sides, speed change up and down, L0s both ways, L1, L2, Hot Reset, Disable, Disable Scrambling |
 | `../tb/tb_pcie_tl_ep.v` | self-checking Verilog testbench (no UVM, no Python) |
 | `../tests/pcie_tl_ep/` | cocotb test: cocotbext `RootComplex` enumerates and drives the RTL |
 | `../sv/tl_ep_vip_top.sv` | VCS top: SIV VIP TL (RC) ↔ `siv_tl_cocotb_bridge` ↔ RTL EP |

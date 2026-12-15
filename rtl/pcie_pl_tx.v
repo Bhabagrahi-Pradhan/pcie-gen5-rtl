@@ -42,7 +42,9 @@
 //     Block byte; reset by SDS, by lfsr_init (Recovery.Speed), after a
 //     Standard SKP at 8.0 GT/s and after a Control SKP at 16.0 GT/s and up.
 //   * Ordered sets from the LTSSM: os_req + os_kind + fields, held until
-//     os_ack. In OS mode they are sent back to back. In DATA mode an
+//     os_ack. The LTSSM may also request a SKP (the single SKP that ends
+//     L0s at 8b/10b, or the Control SKP before SDS at 16.0 GT/s and up,
+//     os_skp_ctl = 1). In OS mode they are sent back to back. In DATA mode an
 //     os_req ends the Data Stream: the current packet finishes, at
 //     128b/130b an EDS closes the block, then the ordered set is sent and
 //     the Data Stream stays stopped.
@@ -88,7 +90,8 @@ module pcie_pl_tx #(
 
     // ---- ordered set request (held until os_ack) ----
     input  wire                     os_req,
-    input  wire [2:0]               os_kind,        // `PCIE_OS_* (not SKP)
+    input  wire [2:0]               os_kind,        // `PCIE_OS_*
+    input  wire                     os_skp_ctl,     // os_kind SKP: Control SKP (16.0 GT/s and up)
     input  wire [7:0]               link_num,
     input  wire                     link_pad,
     input  wire [8*NUM_LANES-1:0]   lane_num,
@@ -352,6 +355,7 @@ module pcie_pl_tx #(
                     os_start = 1'b1; os_k = `PCIE_OS_SKP;
                 end else if (os_req) begin
                     os_start = 1'b1; os_k = os_kind; os_is_req = 1'b1;
+                    os_ctl = b16 && os_skp_ctl && (os_kind == `PCIE_OS_SKP);
                 end
             end
         end
