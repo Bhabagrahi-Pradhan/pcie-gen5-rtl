@@ -1,7 +1,7 @@
 # PCIe Gen5 RTL: Architecture Specification
 
 Status: **DRAFT for review.** Nothing in this document is final until it is approved.
-Decided so far (2026-12-15): D2, D3, D4, D6, D10. See §11.
+Decided so far (2026-12-15): D1, D2, D3, D4, D6, D8, D9, D10. See §11. Still open: D5, D7.
 Items marked **[D#]** are open decisions. Each one has a recommendation, and none of them
 is acted on without sign-off. Section numbers (for example §3.4) refer to the PCI Express
 Base Specification Revision 5.0 v1.0.
@@ -21,8 +21,25 @@ Base Specification Revision 5.0 v1.0.
 | Synthesizable Verilog | Verilog-2001, the same style as the existing TL (§2) |
 | Simulator | Synopsys VCS |
 
-Out of scope for now: PIPE and the electrical sub-block / SerDes. The PL ends at a simple lane interface (§4.3), and a PIPE or SerDes adapter can be added later without changing the PL logic,
+Out of scope for now: Gen6 flit mode (the `FLIT_MODE` parameter is reserved, §1.2), PIPE and the electrical sub-block / SerDes. The PL ends at a simple lane interface (§4.3), and a PIPE or SerDes adapter can be added later without changing the PL logic,
 Gen6 (PAM4, FLIT mode), SR-IOV, multi-function devices, and switches.
+
+### 1.2 Flit mode and the global parameters
+
+The RTL mirrors the VIP's mode switch `siv_pcie_cfg::siv_pcie_flit_mode` with a Verilog parameter, and the
+testbench sets both from the same value. `rtl/pcie_defines.vh` defines:
+
+```verilog
+`define PCIE_NON_FLIT_MODE 0   // same value as `SIV_PCIE_NON_FLIT_MODE in the VIP
+`define PCIE_FLIT_MODE     1   // same value as `SIV_PCIE_FLIT_MODE in the VIP
+```
+
+| Parameter | Non-flit (`FLIT_MODE = 0`, built now, Gen1 to 5) | Flit (`FLIT_MODE = 1`, reserved for Gen6) |
+| --- | --- | --- |
+| `DATA_W` | 32 to 512, one TLP per beat, no straddling. Default 32 (x1) | 256 or 512 (a flit is 2048 bits) |
+| `NUM_LANES` | 1, 2, 4, 8, 12, 16, 32 | 1, 2, 4, 8, 16 (no x12, no x32) |
+
+Any other value, and `FLIT_MODE = 1` itself until Gen6 is built, stops elaboration with an error.
 
 ### 1.1 Usage scenarios
 
@@ -277,13 +294,13 @@ If they exist somewhere, they should be added first, so that the TL baseline can
 
 | # | Question | Options | Recommendation |
 | --- | --- | --- | --- |
-| D1 | Datapath width and core clock | (a) Parameterised `DATA_W` (32 to 512), one TLP per beat, no straddling. (b) Keep 32-bit | **(a)**, simulated first at `DATA_W = 32` to match today's TL, then wider. Gen5 x16 needs about 512 bits at 1 GHz |
+| D1 | Datapath width and core clock | (a) Parameterised `DATA_W` (32 to 512), one TLP per beat, no straddling. (b) Keep 32-bit | **Decided 2026-12-15: (a)**, with the allowed range set by `FLIT_MODE` (§1.2). Default 32 for x1 |
 | D2 | Where the VIP connects to the RTL | (a) PIPE. (b) Serial (needs a PHY model). (c) TLP stream (today's SIV bridge, TL only). (d) Direct lane interface | **Decided 2026-12-15: (d)**, the lane interface in §4.3. PIPE and SerDes come later |
 | D3 | PIPE version and architecture | (a) PIPE 5.x original. (b) PIPE 5.x SerDes | **Decided 2026-12-15: deferred.** No PIPE for now. The lane interface keeps room for either one through an adapter |
 | D4 | Register map source format | CSV, YAML, IP-XACT, or RALF | **Decided: RALF** (`ral/ralf/pcie_cfg.ralf`, PR 2), generated with Synopsys `ralgen` |
 | D5 | AXI for RC | AXI4 or AXI4-Lite; data and ID widths | AXI4 full, `AXI_DATA_W = DATA_W`, 4-bit ID, with one slave (MMIO and ECAM window) and one master (DMA) |
 | D6 | Where the port control block lives | (a) BAR-mapped. (b) A vendor-specific extended capability (VSEC) in config space | **Decided: (b) VSEC at config offset 0x260** (PR 2) |
 | D7 | Renaming EP-specific TL files | Rename (for example `pcie_tl_ep_core.v` to `pcie_tl_core.v`) or keep the names | Rename when the file becomes dual-role, in its own commit, so history stays readable |
-| D8 | Target technology | ASIC or FPGA (which device?) | Affects `DATA_W`, RAM style and timing. Please tell me the target |
-| D9 | Max link width to support | x1 to x16 | x16 by parameter, and simulate x1, x4 and x16 |
+| D8 | Target technology | ASIC or FPGA (which device?) | **Decided 2026-12-15:** technology-neutral RTL (no vendor primitives, RAMs behind wrapper modules, synchronous resets), verified against the SIV VIP on VCS. Synthesis and timing are deferred to a later milestone, in a separate thread at the end of RTL development, once a tool and target are available |
+| D9 | Max link width to support | x1 to x16 | **Decided 2026-12-15:** non-flit x1 to x32 (1, 2, 4, 8, 12, 16, 32), flit x1 to x16 without x12 (§1.2). The current VIP link is x1 |
 | D10 | Order of the VIP PL update and the RTL connection | Update the VIP first, or connect the RTL to today's VIP | **Decided 2026-12-15:** the VIP PL is updated **first** (K/D flag, 128b/130b sync header and block start, rate, scrambling) in a separate thread. Only after that is the RTL connected to the VIP. RTL development continues in parallel |
