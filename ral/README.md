@@ -64,7 +64,7 @@ dut_regs.build(); dut_regs.lock_model(); dut_regs.reset();
 dut_regs.default_map.set_sequencer(tl_agent.sqr, cfg_adapter);
 dut_regs.default_map.set_auto_predict(0);
 cfg_pred.map = dut_regs.default_map; cfg_pred.adapter = cfg_adapter;
-tl_agent.mon.<analysis port>.connect(cfg_pred.bus_in);
+tl_agent.mon.mon_port.connect(cfg_pred.bus_in);   // siv_tl_mon::mon_port
 ```
 
 For VIP as EP and RTL as RC, use `ral_sys_pcie_rc_cfg` and call
