@@ -50,6 +50,10 @@
 //     DATA = Data Stream. The stream starts when tx_mode changes to DATA
 //     (after SDS at 128b/130b, which the LTSSM sends) as soon as the
 //     current ordered set ends.
+//   * Status for the LTSSM: tx_os_busy (an ordered set is being sent, so the
+//     LTSSM waits for it before Electrical Idle) and tx_idle_sym (one
+//     Symbol Time of Logical Idle / IDL, to count the 16 Idle data Symbols
+//     of Configuration.Idle and Recovery.Idle).
 //
 // Simplifications / limits
 //   * NUM_LANES 1, 2 or 4 (the 32-bit DL path carries 4 bytes per clock).
@@ -100,6 +104,8 @@ module pcie_pl_tx #(
     output reg                      os_ack,         // pulse: requested set started
     output reg                      skp_sent,       // pulse: a SKP set started
     output wire                     data_active,    // Data Stream running
+    output wire                     tx_os_busy,     // an ordered set is on the lanes
+    output wire                     tx_idle_sym,    // a Logical Idle / IDL Symbol Time is on the lanes
 
     // ---- from the DL ----
     input  wire                     dl2pl_valid,
@@ -214,6 +220,7 @@ module pcie_pl_tx #(
     reg  [3:0]  fw_k;
     reg         fw_v;
     reg         fw_eds;
+    reg         fw_idl;                   // word is Logical Idle / IDL
     reg  [1:0]  ph;
     reg  [3:0]  bc;                   // clock inside the 128b/130b block
 
@@ -364,7 +371,7 @@ module pcie_pl_tx #(
         if (rst) begin
             q_d <= 96'd0; q_k <= 12'd0; qn <= 4'd0;
             in_pkt <= 1'b0; wleft <= 11'd0; pkt_started <= 1'b0;
-            fw_d <= 32'd0; fw_k <= 4'd0; fw_v <= 1'b0; fw_eds <= 1'b0;
+            fw_d <= 32'd0; fw_k <= 4'd0; fw_v <= 1'b0; fw_eds <= 1'b0; fw_idl <= 1'b0;
             ph <= 2'd0; bc <= 4'd0;
             ds_on <= 1'b0; ds_go <= 1'b0; mode_q <= `PCIE_TXM_EI;
             skp_pend <= 2'd0; skp_cnt <= 16'd0; skp_ctl_nx <= 1'b0;
@@ -407,7 +414,7 @@ module pcie_pl_tx #(
 
             // ---- word stage ----
             if (load) begin
-                fw_d <= nw; fw_k <= nk; fw_v <= 1'b1; fw_eds <= eds_sel;
+                fw_d <= nw; fw_k <= nk; fw_v <= 1'b1; fw_eds <= eds_sel; fw_idl <= !eds_sel && !consume;
                 ph <= 2'd0; bc <= bc_load;
             end else begin
                 if (fw_v && ph != PH_LAST[1:0] && ds_on) ph <= ph + 2'd1;
@@ -442,6 +449,8 @@ module pcie_pl_tx #(
     end
 
     assign data_active = ds_on;
+    assign tx_os_busy  = busy0;
+    assign tx_idle_sym = ds_on && fw_v && fw_idl;
 
     // ---------------------------------------------------------------------
     // per lane: ordered set generator, lane mux, scramblers, Data Parity

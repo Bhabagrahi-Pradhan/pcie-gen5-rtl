@@ -1,0 +1,457 @@
+// =============================================================================
+// tb_pcie_pl_ltssm.v - self-checking test for pcie_pl_ltssm (LTSSM part A)
+//
+// Two ports, each pcie_pl_ltssm + pcie_pl_tx + pcie_pl_rx: a Downstream Port
+// (PORT_TYPE RP) and an Upstream Port (PORT_TYPE EP), joined by a lane
+// channel with a different delay per lane. Electrical Idle of one side's
+// transmitter is the other side's rx_elec_idle. Two copies: x1, and x4 with
+// lane skews 0 / 3 / 1 / 5 Symbol Times. MS_CYC is small (1 ms = 2000
+// clocks), so timeouts happen quickly.
+//
+// Phases (both copies)
+//   1. no receiver (rx_detected = 0): both ports stay in Detect
+//   2. receiver present but the Upstream Port held in reset: the Downstream
+//      Port goes Detect -> Polling.Active -> (24 ms timeout) -> Detect
+//   3. release: both train to L0; Link width, Link number, Lane numbers,
+//      partner N_FTS and data rates checked; LinkUp = 1
+//   4. data in L0 both ways: every DL beat arrives unchanged
+//   5. Retrain from the Downstream Port, then from the Upstream Port:
+//      L0 -> Recovery.RcvrLock -> RcvrCfg -> Recovery.Idle -> L0, LinkUp
+//      stays 1, data still passes
+//   6. Hot Reset from the Downstream Port: the Upstream Port enters Hot
+//      Reset (hot_reset = 1, LinkUp = 0) and stays while it is held; after
+//      release both go through Detect and train to L0 again
+//   7. Disable from the Downstream Port: both reach Disabled with the
+//      transmitters in Electrical Idle (link_disabled); after release both
+//      train to L0 again
+//   8. Disable Scrambling requested by the Upstream Port (re-train with a
+//      Hot Reset): both ports have scr_dis = 1 and data still passes
+// =============================================================================
+`timescale 1ns/1ps
+`default_nettype none
+`include "pcie_defines.vh"
+
+module tb_pcie_pl_ltssm;
+
+    reg clk = 0;
+    always #2 clk = ~clk;
+
+    wire        done1, done4;
+    wire [31:0] err1, err4;
+
+    tb_ltssm_link #(.N(1), .SKEW(16'h0000)) u_x1 (.clk(clk), .done(done1), .errs(err1));
+    tb_ltssm_link #(.N(4), .SKEW(16'h5130)) u_x4 (.clk(clk), .done(done4), .errs(err4));
+
+    initial begin
+        wait (done1 && done4);
+        #20;
+        $display("x1 errors %0d, x4 errors %0d", err1, err4);
+        if (err1 == 0 && err4 == 0) $display("TB PASSED");
+        else                        $display("TB FAILED: %0d errors", err1 + err4);
+        $finish;
+    end
+
+    initial begin
+        #40000000;
+        $display("TB FAILED: timeout");
+        $finish;
+    end
+
+endmodule
+
+// -----------------------------------------------------------------------------
+// one port: LTSSM + TX + RX (testbench wrapper; pcie_pl_top comes in step 8)
+// -----------------------------------------------------------------------------
+module tb_ltssm_port #(
+    parameter N    = 1,
+    parameter PT   = `PCIE_PORT_EP
+) (
+    input  wire            clk,
+    input  wire            rst,
+    input  wire            dir_retrain,
+    input  wire            dir_disable,
+    input  wire            dir_hot_reset,
+    input  wire            scr_dis_req,
+    input  wire [N-1:0]    rx_detected,
+    input  wire [N-1:0]    rx_elec_idle,
+    // DL side
+    input  wire            dv,
+    input  wire [31:0]     dd,
+    input  wire [3:0]      dk,
+    input  wire            dlast,
+    input  wire            ddllp,
+    output wire            dready,
+    output wire            rv,
+    output wire [31:0]     rd,
+    output wire [3:0]      rk,
+    output wire            rlast,
+    output wire            rdllp,
+    output wire            rerr,
+    // lanes
+    output wire [8*N-1:0]  t_d,
+    output wire [N-1:0]    t_k, t_v, t_bs, t_ei,
+    output wire [2*N-1:0]  t_sh,
+    input  wire [8*N-1:0]  r_d,
+    input  wire [N-1:0]    r_k, r_v, r_bs,
+    input  wire [2*N-1:0]  r_sh
+);
+    wire [2:0]     rate;
+    wire           scr_dis, lfsr_init, realign;
+    wire [3*N-1:0] seed;
+    wire [1:0]     tx_mode;
+    wire           os_req, link_pad, lane_pad, skp_en, flush;
+    wire [2:0]     os_kind;
+    wire [7:0]     link_num, n_fts, rate_id, train_ctl;
+    wire [8*N-1:0] lane_num;
+    wire           os_ack, os_busy, idle_sym, skp_sent, data_active, underrun;
+
+    wire [N-1:0]   o_valid, o_ok, o_bad, o_lpad, o_npad;
+    wire [3*N-1:0] o_kind;
+    wire [8*N-1:0] o_link, o_lane;
+    wire [7:0]     o_nfts, o_rid, o_tctl, o_y6, o_y7, o_y8, o_y9;
+    wire           o_teq;
+    wire           aligned, ds_active, framing_err, rx_err, deskew_err, rx_sym, rx_idle, rnull;
+    wire [N-1:0]   parity_err;
+
+    pcie_pl_ltssm #(.PORT_TYPE(PT), .NUM_LANES(N), .MAX_RATE(`PCIE_RATE_32G),
+                    .N_FTS(PT == `PCIE_PORT_RP ? 8'd40 : 8'd60), .LINK_NUM(8'd5),
+                    .MS_CYC(2000)) lt (
+        .clk(clk), .rst(rst),
+        .dir_retrain(dir_retrain), .dir_disable(dir_disable), .dir_hot_reset(dir_hot_reset),
+        .scr_dis_req(scr_dis_req), .rx_detected(rx_detected), .rx_elec_idle(rx_elec_idle),
+        .rx_os_valid(o_valid), .rx_os_kind(o_kind), .rx_os_ok(o_ok),
+        .rx_os_link(o_link), .rx_os_link_pad(o_lpad), .rx_os_lane(o_lane), .rx_os_lane_pad(o_npad),
+        .rx_os_n_fts(o_nfts), .rx_os_rate_id(o_rid), .rx_os_train_ctl(o_tctl),
+        .rx_sym(rx_sym), .rx_idle(rx_idle), .rx_framing_err(framing_err), .rx_realign(realign),
+        .tx_mode(tx_mode), .tx_os_req(os_req), .tx_os_kind(os_kind),
+        .tx_link_num(link_num), .tx_link_pad(link_pad), .tx_lane_num(lane_num), .tx_lane_pad(lane_pad),
+        .tx_n_fts(n_fts), .tx_rate_id(rate_id), .tx_train_ctl(train_ctl),
+        .tx_skp_en(skp_en), .tx_flush(flush),
+        .tx_os_ack(os_ack), .tx_os_busy(os_busy), .tx_idle_sym(idle_sym),
+        .rate(rate), .scr_dis(scr_dis), .lane_seed(seed), .lfsr_init(lfsr_init),
+        .link_up(), .ltssm_state(), .link_width(), .partner_n_fts(), .partner_rate_id(),
+        .hot_reset(), .link_disabled());
+
+    pcie_pl_tx #(.NUM_LANES(N), .PB_AW(6), .SKP_INT_8B(400)) tx (
+        .clk(clk), .rst(rst),
+        .rate(rate), .tx_mode(tx_mode), .scr_dis(scr_dis), .lane_seed(seed),
+        .lfsr_init(lfsr_init), .skp_en(skp_en), .flush(flush),
+        .os_req(os_req), .os_kind(os_kind), .link_num(link_num), .link_pad(link_pad),
+        .lane_num(lane_num), .lane_pad(lane_pad), .n_fts(n_fts), .rate_id(rate_id),
+        .train_ctl(train_ctl), .ts_eq(1'b0), .eq_sym6(8'h00), .eq_sym7(8'h00),
+        .eq_sym8(8'h00), .eq_sym9(7'h00),
+        .os_ack(os_ack), .skp_sent(skp_sent), .data_active(data_active),
+        .tx_os_busy(os_busy), .tx_idle_sym(idle_sym),
+        .dl2pl_valid(dv), .dl2pl_data(dd), .dl2pl_keep(dk), .dl2pl_last(dlast),
+        .dl2pl_is_dllp(ddllp), .dl2pl_ready(dready),
+        .lane_tx_data(t_d), .lane_tx_datak(t_k), .lane_tx_valid(t_v),
+        .lane_tx_block_start(t_bs), .lane_tx_sync_hdr(t_sh), .lane_tx_elec_idle(t_ei),
+        .err_underrun(underrun));
+
+    pcie_pl_rx #(.NUM_LANES(N)) rx (
+        .clk(clk), .rst(rst), .rate(rate), .scr_dis(scr_dis), .lane_seed(seed),
+        .lfsr_init(lfsr_init), .realign(realign),
+        .lane_rx_data(r_d), .lane_rx_datak(r_k), .lane_rx_valid(r_v),
+        .lane_rx_block_start(r_bs), .lane_rx_sync_hdr(r_sh),
+        .os_valid(o_valid), .os_kind(o_kind), .os_ok(o_ok), .os_bad(o_bad),
+        .os_link(o_link), .os_link_pad(o_lpad), .os_lane(o_lane), .os_lane_pad(o_npad),
+        .os_n_fts(o_nfts), .os_rate_id(o_rid), .os_train_ctl(o_tctl), .os_ts_eq(o_teq),
+        .os_sym6(o_y6), .os_sym7(o_y7), .os_sym8(o_y8), .os_sym9(o_y9),
+        .pl2dl_valid(rv), .pl2dl_data(rd), .pl2dl_keep(rk), .pl2dl_last(rlast),
+        .pl2dl_is_dllp(rdllp), .pl2dl_err(rerr), .pl2dl_nullified(rnull),
+        .aligned(aligned), .ds_active(ds_active), .framing_err(framing_err),
+        .rx_err(rx_err), .deskew_err(deskew_err), .parity_err(parity_err),
+        .rx_sym(rx_sym), .rx_idle(rx_idle));
+endmodule
+
+// -----------------------------------------------------------------------------
+// one link: Downstream Port (a) <-> Upstream Port (b), with the test sequence
+// -----------------------------------------------------------------------------
+module tb_ltssm_link #(
+    parameter N    = 1,
+    parameter SKEW = 16'h0000         // 4 bits of delay per lane, lane 0 in [3:0]
+) (
+    input  wire        clk,
+    output reg         done,
+    output reg  [31:0] errs
+);
+    reg rst_a = 1, rst_b = 1;
+    reg det = 0;
+    reg a_retrain = 0, b_retrain = 0, a_dis = 0, a_hr = 0, b_scr = 0;
+
+    initial begin errs = 0; done = 0; end
+    task fail;
+        input [8*64-1:0] msg;
+        begin
+            errs = errs + 1;
+            if (errs < 30) $display("ERROR x%0d: %0s at %0t", N, msg, $time);
+        end
+    endtask
+
+    // ---------------- ports ----------------
+    wire [8*N-1:0] a_td, b_td, a_rd, b_rd;
+    wire [N-1:0]   a_tk, a_tv, a_tbs, a_tei, b_tk, b_tv, b_tbs, b_tei;
+    wire [N-1:0]   a_rk, a_rv, a_rbs, a_rei, b_rk, b_rv, b_rbs, b_rei;
+    wire [2*N-1:0] a_tsh, b_tsh, a_rsh, b_rsh;
+
+    reg            a_dv = 0, a_dlast = 0, b_dv = 0, b_dlast = 0;
+    reg  [31:0]    a_dd = 0, b_dd = 0;
+    reg  [3:0]     a_dk = 0, b_dk = 0;
+    wire           a_drdy, b_drdy;
+    wire           a_rv_, b_rv_, a_rlast, b_rlast, a_rdllp, b_rdllp, a_rerr, b_rerr;
+    wire [31:0]    a_rdat, b_rdat;
+    wire [3:0]     a_rkeep, b_rkeep;
+
+    tb_ltssm_port #(.N(N), .PT(`PCIE_PORT_RP)) pa (
+        .clk(clk), .rst(rst_a), .dir_retrain(a_retrain), .dir_disable(a_dis),
+        .dir_hot_reset(a_hr), .scr_dis_req(1'b0), .rx_detected({N{det}}), .rx_elec_idle(a_rei),
+        .dv(a_dv), .dd(a_dd), .dk(a_dk), .dlast(a_dlast), .ddllp(1'b0), .dready(a_drdy),
+        .rv(a_rv_), .rd(a_rdat), .rk(a_rkeep), .rlast(a_rlast), .rdllp(a_rdllp), .rerr(a_rerr),
+        .t_d(a_td), .t_k(a_tk), .t_v(a_tv), .t_bs(a_tbs), .t_ei(a_tei), .t_sh(a_tsh),
+        .r_d(a_rd), .r_k(a_rk), .r_v(a_rv), .r_bs(a_rbs), .r_sh(a_rsh));
+
+    tb_ltssm_port #(.N(N), .PT(`PCIE_PORT_EP)) pb (
+        .clk(clk), .rst(rst_b), .dir_retrain(b_retrain), .dir_disable(1'b0),
+        .dir_hot_reset(1'b0), .scr_dis_req(b_scr), .rx_detected({N{det}}), .rx_elec_idle(b_rei),
+        .dv(b_dv), .dd(b_dd), .dk(b_dk), .dlast(b_dlast), .ddllp(1'b0), .dready(b_drdy),
+        .rv(b_rv_), .rd(b_rdat), .rk(b_rkeep), .rlast(b_rlast), .rdllp(b_rdllp), .rerr(b_rerr),
+        .t_d(b_td), .t_k(b_tk), .t_v(b_tv), .t_bs(b_tbs), .t_ei(b_tei), .t_sh(b_tsh),
+        .r_d(b_rd), .r_k(b_rk), .r_v(b_rv), .r_bs(b_rbs), .r_sh(b_rsh));
+
+    // ---------------- channel, both directions, per-lane skew ----------------
+    genvar g;
+    generate
+        for (g = 0; g < N; g = g + 1) begin : g_ch
+            localparam integer DLY = (SKEW >> (4 * g)) & 15;
+            reg  [13:0] sab [0:15];
+            reg  [13:0] sba [0:15];
+            integer s;
+            wire [13:0] ia = {a_tei[g], a_tv[g], a_tsh[2*g +: 2], a_tbs[g], a_tk[g], a_td[8*g +: 8]};
+            wire [13:0] ib = {b_tei[g], b_tv[g], b_tsh[2*g +: 2], b_tbs[g], b_tk[g], b_td[8*g +: 8]};
+            always @(posedge clk) begin
+                sab[0] <= ia; sba[0] <= ib;
+                for (s = 1; s < 16; s = s + 1) begin sab[s] <= sab[s-1]; sba[s] <= sba[s-1]; end
+            end
+            wire [13:0] oab = (DLY == 0) ? ia : sab[(DLY == 0) ? 0 : DLY - 1];
+            wire [13:0] oba = (DLY == 0) ? ib : sba[(DLY == 0) ? 0 : DLY - 1];
+            // a port held in reset drives Electrical Idle
+            assign b_rei[g] = rst_a ? 1'b1 : oab[13];
+            assign b_rv[g]  = !rst_a && oab[12] && !oab[13];
+            assign b_rsh[2*g +: 2] = oab[11:10];
+            assign b_rbs[g] = oab[9];
+            assign b_rk[g]  = oab[8];
+            assign b_rd[8*g +: 8] = oab[7:0];
+            assign a_rei[g] = rst_b ? 1'b1 : oba[13];
+            assign a_rv[g]  = !rst_b && oba[12] && !oba[13];
+            assign a_rsh[2*g +: 2] = oba[11:10];
+            assign a_rbs[g] = oba[9];
+            assign a_rk[g]  = oba[8];
+            assign a_rd[8*g +: 8] = oba[7:0];
+        end
+    endgenerate
+
+    // ---------------- state shortcuts ----------------
+    wire [5:0] sa = pa.lt.ltssm_state, sb = pb.lt.ltssm_state;
+    wire       upa = pa.lt.link_up, upb = pb.lt.link_up;
+
+    // states visited (cleared by the sequence)
+    reg [31:0] vis_a = 0, vis_b = 0;
+    reg        up_b_dropped = 0;
+    reg        vclr = 0;
+    always @(posedge clk) begin
+        vis_a <= vclr ? (32'd1 << sa) : vis_a | (32'd1 << sa);
+        vis_b <= vclr ? (32'd1 << sb) : vis_b | (32'd1 << sb);
+        up_b_dropped <= vclr ? !upb : up_b_dropped | !upb;
+    end
+    task clr_vis;
+        begin
+            vclr <= 1; @(posedge clk); vclr <= 0; @(posedge clk);
+        end
+    endtask
+
+    // ---------------- data: scoreboards both ways ----------------
+    reg  [36:0] qab [0:255];          // {last, keep, data} a -> b
+    reg  [36:0] qba [0:255];
+    integer wab = 0, rab = 0, wba = 0, rba = 0;
+    integer seqn = 0;
+
+    always @(posedge clk) begin
+        if (b_rv_) begin
+            if (rab >= wab) fail("a->b: unexpected beat");
+            else if ({b_rlast, b_rkeep, b_rdat} != qab[rab[7:0]] || b_rerr) fail("a->b: beat differs");
+            rab = rab + 1;
+        end
+        if (a_rv_) begin
+            if (rba >= wba) fail("b->a: unexpected beat");
+            else if ({a_rlast, a_rkeep, a_rdat} != qba[rba[7:0]] || a_rerr) fail("b->a: beat differs");
+            rba = rba + 1;
+        end
+    end
+
+    // send one TLP of nb beats from a (dir 0) or b (dir 1)
+    task send_tlp;
+        input dir; input integer nb;
+        integer k;
+        reg [36:0] e;
+        begin
+            for (k = 0; k < nb; k = k + 1) begin
+                if (k == 0) e = {1'b0, 4'b1100, 4'h0, seqn[11:0], 16'h0};
+                else        e = {(k == nb - 1), 4'b1111, $random};
+                if (dir == 0) begin
+                    a_dv <= 1; {a_dlast, a_dk, a_dd} <= e; qab[wab[7:0]] = e; wab = wab + 1;
+                    @(posedge clk); while (!a_drdy) @(posedge clk);
+                    a_dv <= 0;
+                end else begin
+                    b_dv <= 1; {b_dlast, b_dk, b_dd} <= e; qba[wba[7:0]] = e; wba = wba + 1;
+                    @(posedge clk); while (!b_drdy) @(posedge clk);
+                    b_dv <= 0;
+                end
+            end
+            seqn = seqn + 1;
+        end
+    endtask
+
+    task traffic;
+        integer t;
+        begin
+            for (t = 0; t < 3; t = t + 1) begin
+                send_tlp(0, 5 + t);
+                send_tlp(1, 6 + t);
+            end
+            repeat (2000) @(posedge clk);
+            if (rab != wab) fail("a->b: beats missing");
+            if (rba != wba) fail("b->a: beats missing");
+        end
+    endtask
+
+    // wait until both in L0 (limit in clocks)
+    task wait_l0;
+        input integer lim;
+        integer t;
+        begin
+            t = 0;
+            while (!(sa == `PCIE_LTSSM_L0 && sb == `PCIE_LTSSM_L0) && t < lim) begin
+                @(posedge clk); t = t + 1;
+            end
+            if (t >= lim) fail("link did not reach L0");
+            repeat (50) @(posedge clk);
+        end
+    endtask
+
+    task check_up;
+        begin
+            if (!upa || !upb) fail("LinkUp not 1 in L0");
+            if (pa.lt.link_width != N || pb.lt.link_width != N) fail("link width");
+            if (pa.lt.link_sel != 8'd5 || pb.lt.link_sel != 8'd5) fail("Link number");
+            if (pa.lt.partner_n_fts != 8'd60 || pb.lt.partner_n_fts != 8'd40) fail("partner N_FTS");
+            if (pa.lt.partner_rate_id[5:1] != 5'h1F || pb.lt.partner_rate_id[5:1] != 5'h1F) fail("partner rates");
+            if (pa.lt.rate != `PCIE_RATE_2G5) fail("rate");
+            if (sa != `PCIE_LTSSM_L0 || sb != `PCIE_LTSSM_L0) fail("not in L0");
+        end
+    endtask
+
+    integer t;
+    initial begin
+        repeat (10) @(posedge clk);
+        rst_a = 0;
+
+        // ---- 1. no receiver ----
+        repeat (30000) @(posedge clk);
+        if (vis_a & ~((32'd1 << `PCIE_LTSSM_DETECT_QUIET) | (32'd1 << `PCIE_LTSSM_DETECT_ACT)))
+            fail("left Detect without a receiver");
+
+        // ---- 2. receiver, partner in reset: Polling.Active times out ----
+        det = 1; clr_vis;
+        t = 0;
+        while (!(vis_a[`PCIE_LTSSM_POLL_ACT] && sa == `PCIE_LTSSM_DETECT_QUIET) && t < 120000) begin
+            @(posedge clk); t = t + 1;
+        end
+        if (t >= 120000) fail("Polling.Active did not time out to Detect");
+        if (upa) fail("LinkUp with no partner");
+
+        // ---- 3. train ----
+        rst_b = 0; clr_vis;
+        wait_l0(200000);
+        check_up;
+        if (!vis_a[`PCIE_LTSSM_POLL_CFG] || !vis_a[`PCIE_LTSSM_CFG_LN_WAIT] || !vis_a[`PCIE_LTSSM_CFG_COMPLETE] ||
+            !vis_b[`PCIE_LTSSM_CFG_LW_ACC] || !vis_b[`PCIE_LTSSM_CFG_IDLE])
+            fail("training path");
+        $display("x%0d: link up at %0t", N, $time);
+
+        // ---- 4. data ----
+        traffic;
+
+        // ---- 5. retrain from each side ----
+        clr_vis;
+        @(posedge clk) a_retrain <= 1; @(posedge clk) a_retrain <= 0;
+        repeat (20) @(posedge clk);
+        wait_l0(50000);
+        if (!vis_a[`PCIE_LTSSM_RCV_LOCK] || !vis_a[`PCIE_LTSSM_RCV_CFG] || !vis_a[`PCIE_LTSSM_RCV_IDLE] ||
+            !vis_b[`PCIE_LTSSM_RCV_LOCK] || !vis_b[`PCIE_LTSSM_RCV_IDLE])
+            fail("retrain (DSP) path");
+        if (vis_a[`PCIE_LTSSM_DETECT_QUIET] || vis_b[`PCIE_LTSSM_CFG_LW_START] || up_b_dropped)
+            fail("retrain (DSP) dropped the link");
+        check_up;
+        clr_vis;
+        @(posedge clk) b_retrain <= 1; @(posedge clk) b_retrain <= 0;
+        repeat (20) @(posedge clk);
+        wait_l0(50000);
+        if (!vis_a[`PCIE_LTSSM_RCV_LOCK] || !vis_b[`PCIE_LTSSM_RCV_CFG] || up_b_dropped)
+            fail("retrain (USP) path");
+        check_up;
+        traffic;
+        $display("x%0d: retrain done at %0t", N, $time);
+
+        // ---- 6. Hot Reset ----
+        clr_vis;
+        a_hr = 1;
+        t = 0;
+        while (!(pb.lt.hot_reset && pa.lt.hr_ack) && t < 50000) begin @(posedge clk); t = t + 1; end
+        if (t >= 50000) fail("Hot Reset not reached");
+        repeat (20000) @(posedge clk);                    // 10 ms held
+        if (!pb.lt.hot_reset || upb || upa) fail("Hot Reset not held");
+        a_hr = 0;
+        clr_vis;
+        t = 0;
+        while (!(sa == `PCIE_LTSSM_DETECT_QUIET || sa == `PCIE_LTSSM_DETECT_ACT) && t < 1000) begin @(posedge clk); t = t + 1; end
+        wait_l0(200000);
+        if (!vis_b[`PCIE_LTSSM_DETECT_QUIET] && !vis_b[`PCIE_LTSSM_DETECT_ACT]) fail("USP did not go through Detect");
+        check_up;
+        traffic;
+        $display("x%0d: hot reset done at %0t", N, $time);
+
+        // ---- 7. Disable ----
+        a_dis = 1;
+        t = 0;
+        while (!(pa.lt.link_disabled && pb.lt.link_disabled) && t < 50000) begin @(posedge clk); t = t + 1; end
+        if (t >= 50000) fail("Disabled not reached");
+        repeat (100) @(posedge clk);
+        if (!(&a_tei) || !(&b_tei) || upa || upb) fail("Disabled: not in Electrical Idle / LinkUp");
+        repeat (10000) @(posedge clk);
+        if (!pa.lt.link_disabled || !pb.lt.link_disabled) fail("Disabled not held");
+        a_dis = 0;
+        wait_l0(200000);
+        check_up;
+        traffic;
+        $display("x%0d: disable done at %0t", N, $time);
+
+        // ---- 8. Disable Scrambling, via Hot Reset ----
+        b_scr = 1;
+        a_hr = 1;
+        t = 0;
+        while (!pb.lt.hot_reset && t < 50000) begin @(posedge clk); t = t + 1; end
+        repeat (4000) @(posedge clk);
+        a_hr = 0;
+        repeat (100) @(posedge clk);
+        wait_l0(200000);
+        check_up;
+        if (!pa.lt.scr_dis || !pb.lt.scr_dis) fail("scrambling not disabled");
+        traffic;
+        $display("x%0d: scrambling disabled, done at %0t", N, $time);
+
+        done = 1;
+    end
+
+endmodule
+
+`default_nettype wire

@@ -48,6 +48,13 @@
 //     parity_err for the lane (Lane Error Status, not a Receiver Error).
 //     Reset after a Standard SKP at 8.0 GT/s and after a Control SKP at
 //     16.0 GT/s and up.
+//   * Idle data for the LTSSM (Configuration.Idle / Recovery.Idle need
+//     eight consecutive Symbol Times of Idle data): rx_sym pulses for each
+//     Symbol Time that is not part of a SKP Ordered Set (8b/10b) or for
+//     each Data Stream Symbol Time and each non-SKP Ordered Set Block
+//     Symbol Time (128b/130b); rx_idle is set with it when every lane
+//     carried Logical Idle (8b/10b 00h data outside a packet) or an IDL
+//     Token (128b/130b).
 //
 // Simplifications / limits
 //   * NUM_LANES 1, 2 or 4; logical lane = physical lane (lane reversal is
@@ -113,7 +120,9 @@ module pcie_pl_rx #(
     output reg                      framing_err,    // pulse (128b/130b)
     output reg                      rx_err,         // pulse: Receiver Error
     output reg                      deskew_err,     // pulse
-    output reg  [NUM_LANES-1:0]     parity_err      // pulse per lane
+    output reg  [NUM_LANES-1:0]     parity_err,     // pulse per lane
+    output reg                      rx_sym,         // pulse: one Symbol Time of the stream seen
+    output reg                      rx_idle         // with rx_sym: it was Idle data on all lanes
 );
 
     // ---------------------------------------------------------------------
@@ -301,6 +310,7 @@ module pcie_pl_rx #(
     reg         cur_data;                 // current block is a Data Block
     reg         ds;                       // Data Stream running (ds_active)
     reg         eds_seen, sds_next, skp_next;
+    reg         blk_skp;                  // current block is a SKP Ordered Set
     reg  [NUM_LANES-1:0] par;
 
     // beat FIFO {dllp, last, err, nullified, keep, data}
@@ -310,6 +320,7 @@ module pcie_pl_rx #(
     // scratch (blocking, this always block only)
     reg  [3:0]  w;
     reg         fe, re;
+    reg  [5:0]  ic;                       // lanes with Idle data this Symbol Time
     reg  [10:0] L;
     reg  [3:0]  c;
     reg  [7:0]  b;
@@ -474,13 +485,15 @@ module pcie_pl_rx #(
         rx_err      <= 1'b0;
         parity_err  <= {NUM_LANES{1'b0}};
         pl2dl_valid <= 1'b0;
+        rx_sym      <= 1'b0;
+        rx_idle     <= 1'b0;
         if (rst || !aligned) begin
             pst = S_IDLE; acc = 32'd0; an = 3'd0; first = 1'b0; opened = 1'b0;
             pend_v = 1'b0; pend = 32'd0; dwleft = 11'd0; tn = 2'd0; tokb = 24'd0;
             tok_pos = 4'd0; tok_lane = 2'd0; hold_v = 1'b0; hold_d = 32'd0; edb_n = 2'd0;
             os8 = 1'b0; os8_i = 5'd0; os8_len = 5'd0; os8_skp = 1'b0;
             blk_i = 5'd16; cur_data = 1'b0; eds_seen = 1'b0; sds_next = 1'b0;
-            skp_next = 1'b0; ds = 1'b0;
+            skp_next = 1'b0; ds = 1'b0; blk_skp = 1'b0;
             par = {NUM_LANES{1'b0}};
             ds_active <= 1'b0;
             if (rst) begin
@@ -528,8 +541,15 @@ module pcie_pl_rx #(
                     os8 = 1'b1; os8_i = 5'd0; os8_skp = 1'b0; os8_len = 5'd16;
                 end
                 if (!os8 && os8_i != 5'd31) begin
-                    for (i = 0; i < NUM_LANES; i = i + 1)
+                    ic = 6'd0;
+                    for (i = 0; i < NUM_LANES; i = i + 1) begin
+                        if (pst == S_IDLE && !d_k[i] && d_d[8*i +: 8] == 8'h00) ic = ic + 6'd1;
                         sym8(d_d[8*i +: 8], d_k[i]);
+                    end
+                    rx_sym  <= 1'b1;
+                    rx_idle <= (ic == NUM_LANES);
+                end else if (!os8_skp) begin
+                    rx_sym  <= 1'b1;            // ordered set Symbol Time (not SKP)
                 end
                 if (os8_i == 5'd31) os8_i = 5'd0;
             end else if (d_v && b128) begin
@@ -538,6 +558,8 @@ module pcie_pl_rx #(
                     for (i = 0; i < NUM_LANES; i = i + 1)
                         if (!d_bs[i] || d_sh[2*i +: 2] != d_sh[1:0]) fe = fe | ds | sds_next;
                     blk_i = 5'd0;
+                    blk_skp = (d_sh[1:0] == `PCIE_SH_OS) &&
+                              (d_d[7:0] == `PCIE_OS128_SKP || d_d[7:0] == `PCIE_OS128_SKP32);
                     if (d_sh[1:0] == `PCIE_SH_DATA) begin
                         if (ds && eds_seen) fe = 1'b1;
                         if (sds_next) begin ds = 1'b1; sds_next = 1'b0; end
@@ -570,9 +592,18 @@ module pcie_pl_rx #(
                     if (cur_data) begin
                         for (i = 0; i < NUM_LANES; i = i + 1)
                             par[i] = par[i] ^ (^raw_q[8*i +: 8]);
-                        if (ds && !eds_seen)
+                        if (ds && !eds_seen) begin
+                            ic = 6'd0;
                             for (i = 0; i < NUM_LANES; i = i + 1)
-                                if (!fe && !eds_seen) byte128(d_d[8*i +: 8], blk_i[3:0], i[1:0]);
+                                if (!fe && !eds_seen) begin
+                                    if (pst == S_IDLE && d_d[8*i +: 8] == `PCIE_TOK_IDL) ic = ic + 6'd1;
+                                    byte128(d_d[8*i +: 8], blk_i[3:0], i[1:0]);
+                                end
+                            rx_sym  <= 1'b1;
+                            rx_idle <= (ic == NUM_LANES);
+                        end
+                    end else if (!blk_skp) begin
+                        rx_sym <= 1'b1;                // ordered set Symbol Time (not SKP)
                     end
                     blk_i = blk_i + 5'd1;
                 end

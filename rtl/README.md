@@ -64,6 +64,8 @@ endpoint function is rewritten here.
 | `../tb/tb_pcie_pl_tx.v` | x1 and x4 at 2.5/8/16/32 GT/s: packets through a receiver model, tokens, EDS before every ordered set, SKP content and interval |
 | `pcie_pl_rx.v` | PL: RX path for x1/x2/x4: lane deskew, descrambling, ordered set reports per lane, 8b/10b and 128b/130b deframing to DL beats, framing / Receiver errors, Data Parity check |
 | `../tb/tb_pcie_pl_rx.v` | pcie_pl_tx -> skewed lanes -> pcie_pl_rx at x1 and x4, all rates: beats equal, K-symbol, payload, IDL and STP Token error injection |
+| `pcie_pl_ltssm.v` | PL: LTSSM part A: Detect, Polling, Configuration (Link and Lane numbering), L0, Recovery without speed change, Disabled, Hot Reset; Downstream / Upstream Port by `PORT_TYPE` |
+| `../tb/tb_pcie_pl_ltssm.v` | Downstream Port <-> Upstream Port (LTSSM + TX + RX each) at x1 and x4: no receiver, Polling timeout, training to L0, data, retrain from both sides, Hot Reset, Disable, Disable Scrambling |
 | `../tb/tb_pcie_tl_ep.v` | self-checking Verilog testbench (no UVM, no Python) |
 | `../tests/pcie_tl_ep/` | cocotb test: cocotbext `RootComplex` enumerates and drives the RTL |
 | `../sv/tl_ep_vip_top.sv` | VCS top: SIV VIP TL (RC) ↔ `siv_tl_cocotb_bridge` ↔ RTL EP |

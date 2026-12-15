@@ -35,6 +35,7 @@ Spec references are to the PCI Express Base Specification Revision 5.0 v1.0.
   - [D2. Scramblers](#d2-scramblers)
   - [D3. TX framing and SKP schedule](#d3-tx-framing-and-skp-schedule)
   - [D4. RX: deskew, deframing and framing errors](#d4-rx-deskew-deframing-and-framing-errors)
+  - [D5. LTSSM part A: Detect to L0, Recovery, Disabled, Hot Reset](#d5-ltssm-part-a-detect-to-l0-recovery-disabled-hot-reset)
 
 ---
 
@@ -559,4 +560,80 @@ Lessons:
   block when one clock carries several symbols; it keeps the per-lane
   steps readable and the result is the same as an unrolled combinational
   chain.
+
+### D5. LTSSM part A: Detect to L0, Recovery, Disabled, Hot Reset
+
+Files: `rtl/pcie_pl_ltssm.v`; small additions to `rtl/pcie_pl_tx.v`
+(`tx_os_busy`, `tx_idle_sym`), `rtl/pcie_pl_rx.v` (`rx_sym`, `rx_idle`) and
+`rtl/pcie_defines.vh` (`` `PCIE_LTSSM_* `` state codes).
+Spec: 4.2.6.1 to 4.2.6.5, 4.2.6.9, 4.2.6.11, 4.2.4.1 (Training Control).
+Parameters: `PORT_TYPE` (EP = Upstream Port, RP = Downstream Port),
+`NUM_LANES`, `MAX_RATE` (rates advertised), `N_FTS`, `LINK_NUM`
+(Downstream Port), `MS_CYC` (clocks per ms at 2.5 GT/s).
+
+The LTSSM drives `pcie_pl_tx` (mode, ordered set requests and TS fields)
+and reads `pcie_pl_rx` (ordered set reports, idle data).
+
+1. **State codes** in `pcie_defines.vh`, one 6-bit code per substate, so
+   the RAL / debug registers and the VIP adapter can use the same names.
+   Codes for later steps (Recovery.Speed, Recovery.Equalization, L0s, L1,
+   L2, Loopback, Polling.Compliance) are reserved now.
+2. **Received TS conditions.** Every rule in 4.2.6 is "N consecutive TS1 /
+   TS2 with property X on any / all lanes". So for each lane and each
+   property (PAD numbers, numbers equal to the transmitted ones, Hot Reset
+   bit, Disable Link bit, Disable Scrambling bit, Lane number changed since
+   entering Lanenum.Wait, ...) there is a 4-bit counter. A TS with the
+   property and identical to the previous TS on that lane counts up; a TS
+   without it, a bad TS or another ordered set (not SKP / EIEOS) clears it.
+   All counters clear on every state change, so a count always means
+   "since entering this state". Small any/all reductions give "on any
+   lane >= 2", "on all lanes >= 8" and so on.
+3. **Transmit counts** use `tx_os_ack` and the kind requested one clock
+   earlier: TS1 sent in the state (1024 in Polling.Active, 16 in
+   Disabled), TS2 sent after the first TS2 (or TS1) was received ("16 TS2
+   sent after receiving one"), Idle Symbol Times sent after the first idle
+   was received (`tx_idle_sym`).
+4. **Timer.** One ms counter that restarts on every state change. The
+   clock runs one symbol per lane, so its frequency follows the rate; the
+   ms length is `MS_CYC << rate`.
+5. **States written in this step:**
+   - Detect.Quiet (12 ms or Electrical Idle exit, 2.5 GT/s, LinkUp = 0),
+     Detect.Active (all lanes must detect a receiver).
+   - Polling.Active (TS1 PAD/PAD; 1024 sent and 8 received on all lanes,
+     or the 24 ms rule), Polling.Configuration (TS2 PAD/PAD).
+   - Configuration: Downstream Port sends its Link number, waits for it to
+     come back on all lanes, numbers the lanes 0..n-1, waits for the
+     numbers to come back, sends TS2. Upstream Port waits for the Link
+     number on all lanes, echoes it, then echoes the Lane numbers (its own
+     numbers if they differ: no Lane reversal), goes to Complete on TS2.
+     Configuration.Complete records the partner N_FTS and data rates and
+     decides Disable Scrambling. Configuration.Idle sends Idle data and
+     sets LinkUp.
+   - L0, and Recovery without a speed change: RcvrLock (8 matching TS on
+     all lanes), RcvrCfg (8 matching TS2 and 16 sent; 8 mismatching TS1
+     goes to Configuration), Recovery.Idle (Idle data to L0). Recovery is
+     needed here because Hot Reset and Disabled are entered from
+     Recovery.Idle once the link is up.
+   - Disabled: 16 TS1 with Disable Link, EIOSQ (two EIOS at 5.0 GT/s),
+     wait for the last ordered set to leave (`tx_os_busy`), Electrical
+     Idle. A Downstream Port leaves when no longer directed; an Upstream
+     Port leaves on Electrical Idle exit.
+   - Hot Reset: TS1 with Hot Reset bit. The Downstream Port stays while
+     directed once the partner echoes it; the Upstream Port stays while
+     the TS1 keep arriving, and leaves 2 ms after they stop.
+6. **What waits for later steps:** speed change, Recovery.Speed and
+   Recovery.Equalization (D6/D7), L0s, L1 and L2 (D6), Polling.Compliance
+   and Loopback (deferred with D8; where the spec goes to
+   Polling.Compliance the LTSSM goes to Detect), link width downsizing and
+   Lane reversal (the link uses all `NUM_LANES` lanes).
+
+Lessons:
+
+- Write each spec rule as one condition counter plus an any/all check; the
+  state machine then reads almost like the spec text.
+- "Consecutive" means identical TS one after another: compare each TS with
+  the previous one on that lane, not only the property being counted.
+- Count transmitted ordered sets by the acknowledge of the request, with
+  the kind registered one clock back, because the acknowledge arrives one
+  clock after the start.
 
