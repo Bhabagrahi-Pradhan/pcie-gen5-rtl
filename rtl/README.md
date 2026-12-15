@@ -42,6 +42,14 @@ endpoint function is rewritten here.
 | `../tb/tb_pcie_dl_cmsm.v` | self-checking DLCMSM / feature exchange / surprise-down test |
 | `pcie_dl_fc.v` | DL: VC0 FC init (spec 3.4), partner CREDIT_LIMITs for the TL gate, own CREDITS_ALLOCATED/RECEIVED, UpdateFC schedule, scaled FC |
 | `../tb/tb_pcie_dl_fc.v` | self-checking FC init / update / overflow / scaled FC test |
+| `pcie_dl_tx.v` | DL: TLP seq + LCRC, replay, TLP/DLLP arbitration to the PL (spec 3.6.2) |
+| `pcie_dl_replay.v` | DL: retry buffer (4 KB default), Ack/Nak processing, REPLAY_TIMER, REPLAY_NUM (spec 3.6.2) |
+| `../tb/tb_pcie_dl_tx.v` | self-checking TX / replay / Ack-Nak / arbitration test |
+| `pcie_dl_rx.v` | DL: TLP LCRC + sequence check, store-and-forward RX buffer, Ack/Nak scheduling, DLLP hand-off (spec 3.6.3) |
+| `../tb/tb_pcie_dl_rx.v` | self-checking RX checks / Ack-Nak / overflow / buffer-full test |
+| `pcie_dl_top.v` | DL top: wires cmsm, fc, tx, replay, dllp and rx; TL ports as spec 4.1, PL ports as spec 4.2 |
+| `../tb/pcie_pl_stub.v` | tb only: PL stand-in for one link direction with error injection (bit flip, Receiver Error, lost packet) |
+| `../tb/tb_pcie_dl_top.v` | two DLs over the stub: link up, feature exchange, FC, traffic with faults, link down/up |
 | `pcie_pl_os_tx.v` | PL: ordered set generator, one lane (TS1/TS2, EIOS, EIEOS, SKP, FTS, SDS; 8b/10b and 128b/130b) |
 | `pcie_pl_os_rx.v` | PL: ordered set parser, one lane, with identifier / parity / pattern checks |
 | `../tb/tb_pcie_pl_os.v` | self-checking OS generator/parser test against spec Tables 4-6 to 4-23 |
