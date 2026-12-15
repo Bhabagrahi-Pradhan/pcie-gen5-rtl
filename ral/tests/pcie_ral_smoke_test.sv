@@ -49,6 +49,20 @@ module pcie_ral_smoke_tb;
       else `uvm_info(tag, $sformatf("Ext cap list OK %p", got), UVM_NONE)
     endfunction
 
+    // every register DW-aligned and at its own config DW (what the adapter sends)
+    function void check_addrs(string tag, uvm_reg_block blk);
+      uvm_reg rl[$]; string seen[int unsigned]; int unsigned a, dw;
+      blk.get_registers(rl);
+      foreach (rl[i]) begin
+        a = rl[i].get_address(blk.default_map); dw = a >> 2;
+        if (a % 4 != 0) `uvm_error(tag, $sformatf("%s at 0x%0h is not DW aligned", rl[i].get_full_name(), a))
+        if (seen.exists(dw)) `uvm_error(tag, $sformatf("%s and %s share config DW 0x%0h",
+                                        seen[dw], rl[i].get_full_name(), dw))
+        seen[dw] = rl[i].get_full_name();
+      end
+      `uvm_info(tag, $sformatf("Address check done on %0d registers", rl.size()), UVM_NONE)
+    endfunction
+
     task run_phase(uvm_phase phase);
       phase.raise_objection(this);
       ep.print();
@@ -60,6 +74,8 @@ module pcie_ral_smoke_tb;
       if (((rv(rc.default_map,'h0C) >> 16) & 'h7F) != 1) `uvm_error("RC", "header type != 1")
       if (((rv(ep.default_map,'h60) >> 20) & 'hF) != 0) `uvm_error("EP", "port type != EP")
       if (((rv(rc.default_map,'h60) >> 20) & 'hF) != 4) `uvm_error("RC", "port type != Root Port")
+      check_addrs("EP", ep);
+      check_addrs("RC", rc);
       phase.drop_objection(this);
     endtask
   endclass
