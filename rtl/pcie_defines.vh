@@ -53,4 +53,52 @@
 `define PCIE_DL_INIT       2'd2
 `define PCIE_DL_ACTIVE     2'd3
 
+// ---------------------------------------------------------------------------
+// Physical Layer (spec 4.2)
+// ---------------------------------------------------------------------------
+// link_rate encoding on the lane interface
+`define PCIE_RATE_2G5      3'd0
+`define PCIE_RATE_5G       3'd1
+`define PCIE_RATE_8G       3'd2
+`define PCIE_RATE_16G      3'd3
+`define PCIE_RATE_32G      3'd4
+
+// 8b/10b K symbols, as the byte sent with datak = 1 (spec Table 4-1)
+`define PCIE_K_COM         8'hBC    // K28.5
+`define PCIE_K_STP         8'hFB    // K27.7
+`define PCIE_K_SDP         8'h5C    // K28.2
+`define PCIE_K_END         8'hFD    // K29.7
+`define PCIE_K_EDB         8'hFE    // K30.7
+`define PCIE_K_PAD         8'hF7    // K23.7
+`define PCIE_K_SKP         8'h1C    // K28.0
+`define PCIE_K_FTS         8'h3C    // K28.1
+`define PCIE_K_IDL         8'h7C    // K28.3
+`define PCIE_K_EIE         8'hFC    // K28.7
+`define PCIE_D_TS1         8'h4A    // D10.2, TS1 identifier
+`define PCIE_D_TS2         8'h45    // D5.2,  TS2 identifier
+
+// 128b/130b
+`define PCIE_SH_DATA       2'b10    // Sync Header, value as written in spec 4.2.2.1 (as PIPE TxSyncHeader)
+`define PCIE_SH_OS         2'b01    // Ordered Set Block
+`define PCIE_OS128_TS1     8'h1E
+`define PCIE_OS128_TS2     8'h2D
+`define PCIE_OS128_EIOS    8'h66
+`define PCIE_OS128_EIEOS   8'h00
+`define PCIE_OS128_SKP     8'hAA    // 8.0 / 16.0 GT/s
+`define PCIE_OS128_SKP32   8'h99    // 32.0 GT/s
+`define PCIE_OS128_SKPEND  8'hE1
+`define PCIE_OS128_SKPCTL  8'h78
+`define PCIE_OS128_FTS     8'h55
+`define PCIE_OS128_SDS     8'hE1
+`define PCIE_OS128_PAD     8'hF7
+
+// ordered set kinds (pcie_pl_os_tx / pcie_pl_os_rx)
+`define PCIE_OS_TS1        3'd0
+`define PCIE_OS_TS2        3'd1
+`define PCIE_OS_EIOS       3'd2
+`define PCIE_OS_EIEOS      3'd3
+`define PCIE_OS_SKP        3'd4
+`define PCIE_OS_FTS        3'd5
+`define PCIE_OS_SDS        3'd6
+
 `endif

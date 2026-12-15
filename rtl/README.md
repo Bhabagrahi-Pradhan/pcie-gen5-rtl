@@ -42,6 +42,9 @@ endpoint function is rewritten here.
 | `../tb/tb_pcie_dl_cmsm.v` | self-checking DLCMSM / feature exchange / surprise-down test |
 | `pcie_dl_fc.v` | DL: VC0 FC init (spec 3.4), partner CREDIT_LIMITs for the TL gate, own CREDITS_ALLOCATED/RECEIVED, UpdateFC schedule, scaled FC |
 | `../tb/tb_pcie_dl_fc.v` | self-checking FC init / update / overflow / scaled FC test |
+| `pcie_pl_os_tx.v` | PL: ordered set generator, one lane (TS1/TS2, EIOS, EIEOS, SKP, FTS, SDS; 8b/10b and 128b/130b) |
+| `pcie_pl_os_rx.v` | PL: ordered set parser, one lane, with identifier / parity / pattern checks |
+| `../tb/tb_pcie_pl_os.v` | self-checking OS generator/parser test against spec Tables 4-6 to 4-23 |
 | `../tb/tb_pcie_tl_ep.v` | self-checking Verilog testbench (no UVM, no Python) |
 | `../tests/pcie_tl_ep/` | cocotb test: cocotbext `RootComplex` enumerates and drives the RTL |
 | `../sv/tl_ep_vip_top.sv` | VCS top: SIV VIP TL (RC) ↔ `siv_tl_cocotb_bridge` ↔ RTL EP |
