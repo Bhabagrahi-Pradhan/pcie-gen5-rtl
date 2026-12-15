@@ -38,6 +38,8 @@ endpoint function is rewritten here.
 | `../tb/tb_pcie_dl_crc.v` | self-checking CRC test; vectors from `../scripts/gen_crc_vectors.py` |
 | `pcie_dl_dllp.v` | DL: DLLP builder and receive checker/decoder (spec 3.5, Table 3-3) |
 | `../tb/tb_pcie_dl_dllp.v` | self-checking DLLP build/decode/CRC-error test |
+| `pcie_dl_cmsm.v` | DL: link state machine DLCMSM (spec 3.2) + Data Link Feature Exchange (spec 3.3) |
+| `../tb/tb_pcie_dl_cmsm.v` | self-checking DLCMSM / feature exchange / surprise-down test |
 | `../tb/tb_pcie_tl_ep.v` | self-checking Verilog testbench (no UVM, no Python) |
 | `../tests/pcie_tl_ep/` | cocotb test: cocotbext `RootComplex` enumerates and drives the RTL |
 | `../sv/tl_ep_vip_top.sv` | VCS top: SIV VIP TL (RC) ↔ `siv_tl_cocotb_bridge` ↔ RTL EP |

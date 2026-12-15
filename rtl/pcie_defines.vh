@@ -47,4 +47,10 @@
 `define PCIE_PM_ASPM_L1    3'd3     // PM_Active_State_Request_L1
 `define PCIE_PM_REQ_ACK    3'd4     // PM_Request_Ack
 
+// DLCMSM states (spec 3.2, pcie_dl_cmsm)
+`define PCIE_DL_INACTIVE   2'd0
+`define PCIE_DL_FEATURE    2'd1
+`define PCIE_DL_INIT       2'd2
+`define PCIE_DL_ACTIVE     2'd3
+
 `endif
