@@ -18,7 +18,10 @@ module pcie_ral_smoke_tb;
     `uvm_component_utils(pcie_ral_smoke_test)
     ral_sys_pcie_ep_cfg ep;
     ral_sys_pcie_rc_cfg rc;
-    function new(string name, uvm_component parent); super.new(name, parent); endfunction
+    function new(string name, uvm_component parent);
+      super.new(name, parent);
+      uvm_root::get().set_report_id_action("UVM/RSRC/NOREGEX", UVM_NO_ACTION);
+    endfunction
 
     function void build_phase(uvm_phase phase);
       ep = ral_sys_pcie_ep_cfg::type_id::create("ep");
