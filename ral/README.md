@@ -61,7 +61,7 @@ pcie_ral_adapter      cfg_adapter = pcie_ral_adapter::type_id::create("cfg_adapt
 uvm_reg_predictor #(siv_pcie_tl_sequence_items) cfg_pred;
 dut_regs.build(); dut_regs.lock_model(); dut_regs.reset();
 // connect_phase
-dut_regs.default_map.set_sequencer(tl_agent.sqr, cfg_adapter);
+dut_regs.default_map.set_sequencer(tl_agent.sequencer, cfg_adapter);
 dut_regs.default_map.set_auto_predict(0);
 cfg_pred.map = dut_regs.default_map; cfg_pred.adapter = cfg_adapter;
 tl_agent.mon.mon_port.connect(cfg_pred.bus_in);   // siv_tl_mon::mon_port
