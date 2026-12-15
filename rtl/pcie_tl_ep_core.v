@@ -29,7 +29,11 @@
 //     its completion is sent. Put a FIFO in front (pcie_tl_ep does).
 //   * no TLP-level ECRC generation/checking, no Message TLPs, no INTx, no AER.
 //   * flow control: credits are reported as released (fc_rel_*) once a TLP is
-//     consumed; there is no credit gating on TX.
+//     consumed (one header credit per pulse). TX is gated by the link
+//     partner's credits through pcie_tl_fc_gate (spec 2.6.1.2). The gate is
+//     checked once per TLP: per completion of a split read, and per MSI.
+//     A completion blocked by credits also blocks a pending MSI behind it
+//     (Completion credits are normally infinite for EP/RC partners).
 // =============================================================================
 `default_nettype none
 
@@ -83,11 +87,23 @@ module pcie_tl_ep_core #(
     output reg         msi_sent,        // pulse: MSI write fully queued for TX
     output reg         msi_fail,        // pulse: request dropped (MSI or BME disabled)
 
+    // ---- TX flow-control credits from the DL (pcie_tl_fc_gate) ----
+    input  wire        dl_up,
+    input  wire [11:0] fc_lim_ph,
+    input  wire [15:0] fc_lim_pd,
+    input  wire [11:0] fc_lim_nph,
+    input  wire [15:0] fc_lim_npd,
+    input  wire [11:0] fc_lim_cplh,
+    input  wire [15:0] fc_lim_cpld,
+    input  wire [5:0]  fc_inf,          // infinite: {cpld, cplh, npd, nph, pd, ph}
+    input  wire [1:0]  fc_hdr_scale,
+    input  wire [1:0]  fc_data_scale,
+
     // ---- link state (for Link Status) ----
     input  wire [3:0]  link_speed,
     input  wire [5:0]  link_width,
 
-    // ---- flow-control credit release (1 pulse per consumed TLP) ----
+    // ---- flow-control credit release (1 pulse per consumed TLP = 1 hdr credit) ----
     output reg         fc_rel_valid,
     output reg  [1:0]  fc_rel_type,     // 0 = posted, 1 = non-posted, 2 = completion
     output reg  [8:0]  fc_rel_data,     // data credits (4 DW units)
@@ -518,6 +534,22 @@ module pcie_tl_ep_core #(
 
     assign cq_done = c_done_r;
 
+    // ---- TX flow-control gate: one check per TLP ----
+    wire        fc_start_msi = (tstate == T_IDLE) && !(cq_valid && !c_done_r) && msi_pend;
+    wire        fc_req       = (tstate == T_SETUP) || fc_start_msi;
+    wire [1:0]  fc_req_type  = (tstate == T_SETUP) ? 2'd2 : 2'd0;     // Cpl : Posted
+    wire [10:0] fc_req_len   = (tstate == T_SETUP) ? (cq_data ? chunk : 11'd0) : 11'd1;
+    wire        fc_grant;
+
+    pcie_tl_fc_gate u_fc_gate (
+        .clk(clk), .rst(rst), .dl_up(dl_up),
+        .fc_lim_ph(fc_lim_ph), .fc_lim_pd(fc_lim_pd),
+        .fc_lim_nph(fc_lim_nph), .fc_lim_npd(fc_lim_npd),
+        .fc_lim_cplh(fc_lim_cplh), .fc_lim_cpld(fc_lim_cpld),
+        .fc_inf(fc_inf), .fc_hdr_scale(fc_hdr_scale), .fc_data_scale(fc_data_scale),
+        .req(fc_req), .req_type(fc_req_type), .req_len_dw(fc_req_len), .grant(fc_grant)
+    );
+
     always @* begin
         iss      = 1'b0;
         iss_data = 32'h0;
@@ -601,12 +633,12 @@ module pcie_tl_ep_core #(
                         c_la     <= cq_la;
                         c_addr   <= cq_addr;
                         tstate   <= T_SETUP;
-                    end else if (msi_pend) begin
+                    end else if (msi_pend && fc_grant) begin
                         msi_64 <= msi_addr[63:32] != 32'h0;
                         tstate <= T_M0;
                     end
                 end
-                T_SETUP: begin
+                T_SETUP: if (fc_grant) begin
                     c_clen <= chunk;
                     c_dcnt <= 11'd0;
                     tstate <= T_CH0;

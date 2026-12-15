@@ -7,15 +7,16 @@ Spec 5.0. It is not a line-by-line translation. The Python package also models a
 host, enumeration, switches and a link, and none of that is hardware. Only the
 endpoint function is rewritten here.
 
-> **Status: written, not yet simulated.** The machine it was written on has no
-> Verilog simulator or Python, so nothing has run yet. Run `tb/tb_pcie_tl_ep.v`
-> (VCS or Icarus) first. Expect a few compile fixes on the first run.
+> **Status:** the RTL compiles cleanly with Icarus 12 (`-Wall`). The TL↔DL
+> interface tests in `tb/` pass (see "Running"). `tb/tb_pcie_tl_ep.v`, `tests/`
+> and `sv/` from the original handoff are not in this repository yet.
 
 ## Block diagram
 
 ```
- rx_valid/data/last ─► RX FIFO ─► pcie_tl_ep_core ─────────────► tx_valid/data/last
-   (link partner)     (2K DW)     │  RX: header capture, decode, BAR match      (to partner)
+ dl2tl_valid/data/last ─► RX FIFO ─► pcie_tl_ep_core ──────────► tl2dl_valid/data/last
+   (from DL)            (2K DW)     │  RX: header capture, decode, BAR match   (to DL)
+                                    │  TX gate: pcie_tl_fc_gate ◄── fc_lim_* / fc_inf (from DL)
                                   │  cfg: pcie_tl_ep_cfg (Type 0 space + caps)
                                   │  TX: completion builder (MPS/RCB split), MSI
                                   └─ mem port ─► BAR0 RAM (4 KB) / BAR1 RAM (256 B I/O) / BAR2 RAM (64 KB)
@@ -26,23 +27,44 @@ endpoint function is rewritten here.
 | `pcie_tl_ep.v` | top: RX FIFO + core + one RAM per BAR |
 | `pcie_tl_ep_core.v` | TLP decode, request handling, completion/MSI generation |
 | `pcie_tl_ep_cfg.v` | configuration space registers and capabilities |
+| `pcie_tl_fc_gate.v` | TX flow-control gate: CREDITS_CONSUMED and the Transmitter Gate (spec 2.6.1.2) |
 | `pcie_tl_fifo.v`, `pcie_tl_ep_ram.v` | sync FIFO, byte-enable RAM (1-clock read) |
+| `pcie_defines.vh` | global defines: flit-mode values (same as the SIV VIP), port types, FC types |
+| `pcie_param_check.v` | elaboration check of `FLIT_MODE`, `DATA_W`, `NUM_LANES` |
+| `../tb/tb_pcie_tl_fc_gate.v` | self-checking test of the FC gate |
+| `../tb/tb_pcie_tl_ep_dl_if.v` | self-checking test of the TL↔DL interface on `pcie_tl_ep` |
 | `../tb/tb_pcie_tl_ep.v` | self-checking Verilog testbench (no UVM, no Python) |
 | `../tests/pcie_tl_ep/` | cocotb test: cocotbext `RootComplex` enumerates and drives the RTL |
 | `../sv/tl_ep_vip_top.sv` | VCS top: SIV VIP TL (RC) ↔ `siv_tl_cocotb_bridge` ↔ RTL EP |
 
-## TLP interface
+## TLP interface (TL ↔ DL)
 
-The interface is the same DW stream the SIV bridge already uses (`v2p_*` / `p2v_*`), plus `ready`:
+The TLP ports are named for the DL: `dl2tl_*` (received TLPs) and `tl2dl_*`
+(TLPs to send). The format is the same DW stream as before:
 
 - One 32-bit DW per clock, DW0 first, `last` on the final DW.
 - Header DWs are in spec layout, with byte 0 in `[31:24]` (Fmt in `[31:29]`).
 - Payload DWs are in wire order: the lowest-address byte is in `[31:24]`.
   `PAYLOAD_LE=1` takes byte 0 from `[7:0]` instead, to match the VIP's current
   packing (VIP issue 1).
-- `rx_ready` comes from the RX FIFO. A sender with no back-pressure (the SIV
-  bridge) can ignore it. `rx_overflow` goes sticky if the FIFO ever overflows.
-- `tx_ready` is honoured. Tie it to 1 for the bridge.
+- `dl2tl_ready` comes from the RX FIFO and is 0 while DL_Down. A sender with no
+  back-pressure (the SIV bridge) can ignore it. `dl2tl_overflow` goes sticky if
+  the FIFO ever overflows.
+- `tl2dl_ready` is honoured. Tie it to 1 for the bridge.
+- `dl_up` is DL_Up from the DL. This is an Upstream Port, so DL_Down resets the
+  whole TL (spec 2.9.1). For the old bridge flow, tie `dl_up` to 1.
+- `fc_lim_{ph,pd,nph,npd,cplh,cpld}` are the partner's CREDIT_LIMITs in normal FC
+  units, `fc_inf` marks types advertised as infinite (`{cpld, cplh, npd, nph, pd, ph}`),
+  and `fc_hdr_scale` / `fc_data_scale` select the [Field Size] (Table 2-45). Each
+  completion and each MSI is checked once before its first DW goes out. For
+  the old bridge flow, tie `fc_inf` to `6'h3F`.
+- `fc_rel_*` pulses once per consumed RX TLP: 1 header credit plus
+  `fc_rel_data` data credits, of type `fc_rel_type` (0 P, 1 NP, 2 Cpl).
+
+Parameters: `FLIT_MODE` (`` `PCIE_NON_FLIT_MODE `` only; flit is reserved),
+`DATA_W` (32 only, for now), and `NUM_LANES` (1, 2, 4, 8, 12, 16 or 32, which
+also sets Max Link Width). `NUM_LANES` replaces the old `MAX_LINK_WIDTH`.
+Illegal values stop elaboration with a `pcie_param_error_*` message.
 
 ## Behaviour
 
@@ -98,11 +120,22 @@ The RTL deliberately differs from cocotbext in these places:
 - One non-posted request at a time: RX stalls while its completion is sent. The
   FIFO absorbs the traffic behind it.
 - No ECRC generation or checking, no INTx/Messages, no AER, no FLR, no multi-function.
-- Flow control: `fc_rel_*` reports credits released per consumed TLP. TX is not
-  gated by partner credits, because the DL owns that.
+- Flow control: TX is gated per TLP. A completion that is blocked by credits
+  also blocks a pending MSI behind it (Completion credits are normally infinite).
 - The application memory port carries 30 DW address bits, so BAR2 is limited to 4 GB.
 
 ## Running
+
+### TL↔DL interface tests (this repository, Icarus or VCS)
+
+```sh
+iverilog -g2005 -Wall -I rtl -o tb_gate.vvp tb/tb_pcie_tl_fc_gate.v rtl/pcie_tl_fc_gate.v && vvp tb_gate.vvp
+iverilog -g2005 -Wall -I rtl -o tb_dlif.vvp tb/tb_pcie_tl_ep_dl_if.v rtl/*.v && vvp tb_dlif.vvp
+# VCS: vcs -full64 +v2k -timescale=1ns/1ps +incdir+rtl tb/tb_pcie_tl_ep_dl_if.v rtl/*.v -o simv && ./simv
+```
+
+Each prints `TB PASSED` or `TB FAILED: n errors`. Every RTL file now needs `+incdir+rtl`
+(`-I rtl` in Icarus) for `pcie_defines.vh`.
 
 ### Standalone testbench (VCS on the server, no Python needed)
 
