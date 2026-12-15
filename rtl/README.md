@@ -66,6 +66,8 @@ endpoint function is rewritten here.
 | `../tb/tb_pcie_pl_rx.v` | pcie_pl_tx -> skewed lanes -> pcie_pl_rx at x1 and x4, all rates: beats equal, K-symbol, payload, IDL and STP Token error injection |
 | `pcie_pl_ltssm.v` | PL: LTSSM: Detect, Polling, Configuration (Link and Lane numbering), L0, Recovery with speed change up to 32.0 GT/s, Recovery.Equalization (EQ TS2 presets, Phases 0-3, preset search with a PHY figure of merit, settings kept per rate, redo), L0s, L1, L2, Disabled, Hot Reset; Downstream / Upstream Port by `PORT_TYPE` |
 | `../tb/tb_pcie_pl_ltssm.v` | Downstream Port <-> Upstream Port (LTSSM + TX + RX each) at x1 and x4: no receiver, Polling timeout, training to L0, data, retrain from both sides, speed change up and down, L0s both ways, L1, L2, equalization at 8.0 / 16.0 / 32.0 GT/s (presets, reject, status), kept settings, redo, Hot Reset, Disable, Disable Scrambling |
+| `pcie_pl_top.v` | PL top: `pcie_pl_ltssm` + `pcie_pl_tx` + `pcie_pl_rx`; DL interface, lane interface, LTSSM directives, Lane Equalization Control inputs, PHY equalization interface, status and error pulses; DL status (`pl_link_up`, `pl_timer_hold`, `pl_link_l0`) and DL retrain request |
+| `../tb/tb_pcie_pl_top.v` | DL + PL end to end at x1 and x4: two `pcie_dl_top` over two `pcie_pl_top`, TLP traffic at 2.5 GT/s, during speed changes with equalization to 32.0 GT/s, through a retrain, and after a Hot Reset |
 | `../tb/tb_pcie_tl_ep.v` | self-checking Verilog testbench (no UVM, no Python) |
 | `../tests/pcie_tl_ep/` | cocotb test: cocotbext `RootComplex` enumerates and drives the RTL |
 | `../sv/tl_ep_vip_top.sv` | VCS top: SIV VIP TL (RC) ↔ `siv_tl_cocotb_bridge` ↔ RTL EP |

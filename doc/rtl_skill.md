@@ -787,3 +787,33 @@ Lessons:
   reflection still counted is taken as the answer.
 - Read each spec count rule for both encodings: the "no EIEOS in between"
   part of the RcvrCfg TS2 count applies to 8b/10b only.
+
+### D8. PL top
+
+Files: `rtl/pcie_pl_top.v`.
+Spec: 3.6.2.1 (DL directs Recovery on REPLAY_NUM rollover; replay timer
+held in Recovery / Configuration), 4.2 (layer boundary).
+
+1. **One wrapper, no logic of its own.** `pcie_pl_top` instantiates
+   `pcie_pl_ltssm`, `pcie_pl_tx` and `pcie_pl_rx` and wires them as the
+   step tests did: TS fields and ordered set requests LTSSM -> TX, ordered
+   set reports RX -> LTSSM, rate / scrambler control / LFSR init / lane
+   seeds to both, realign and SKP-only deskew to RX.
+2. **Ports to the outside**, grouped like the TL and DL tops: DL interface
+   (`dl2pl_*` / `pl2dl_*`, the same names as `pcie_dl_top`), lane interface
+   (D2), LTSSM directives and Lane Equalization Control values (for the
+   registers), the PHY equalization interface, status and error pulses.
+3. **DL status signals** come from the LTSSM state: `pl_link_up` = LinkUp,
+   `pl_timer_hold` = Configuration or Recovery (codes 5 to 15),
+   `pl_link_l0` = L0 or L0s. The DL's REPLAY_NUM rollover pulse
+   (`dl_retrain`) is ORed into Retrain Link.
+4. **Parameters** pass straight through to the three blocks (port type,
+   lanes, rates, N_FTS, timers, equalization, scrambling, buffer sizes).
+   NUM_LANES is 1, 2 or 4 for now (TX / RX beat width).
+
+Lessons:
+
+- Build the top only after every block has its own test; the top then
+  needs no fixes, and its test checks the layers together (DL over real
+  PL with speed changes, equalization, retrain and Hot Reset) rather than
+  the blocks again.
