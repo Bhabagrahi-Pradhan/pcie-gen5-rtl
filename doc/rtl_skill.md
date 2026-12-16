@@ -32,6 +32,7 @@ Spec references are to the PCI Express Base Specification Revision 5.0 v1.0.
   - [C7. DL top](#c7-dl-top)
 - [Part D: Physical Layer](#part-d-physical-layer)
   - [D1. Ordered sets](#d1-ordered-sets)
+  - [D2. Scramblers](#d2-scramblers)
 
 ---
 
@@ -367,3 +368,59 @@ Parser `pcie_pl_os_rx` (one lane):
   is at a multiple of 4 bytes (SKP length 4N, N = 1 to 5).
 - An 8b/10b SKP set is reported at the next non-SKP symbol or after the
   5th SKP. Data blocks are ignored.
+
+### D2. Scramblers
+
+Files: `rtl/pcie_pl_scr8b.v`, `rtl/pcie_pl_scr128b.v`.
+Spec: 4.2.1.3 (8b/10b), 4.2.2.4 (128b/130b), Appendix C.1 and C.2.
+Parameter: `SCRAMBLE_EN` (default 1; 0 = one-clock pass-through, for a link
+partner that does not scramble).
+
+Both blocks are one lane wide with one clock of latency. Scrambling and
+descrambling are the same XOR, so the same module is used on TX and RX.
+Both decide what to do from the symbols themselves, so no ordered-set
+"kind" input is needed and TX and RX stay in step.
+
+8b/10b (`pcie_pl_scr8b`):
+
+- LFSR G(X) = X^16 + X^5 + X^4 + X^3 + 1, seed FFFFh. Data bit i is XORed
+  with LFSR bit 15-i, then the LFSR moves 8 shifts. The 8-shift update is
+  the parallel form from Appendix C.1 (`adv8`).
+- COM resets the LFSR to FFFFh after it passes. SKP does not advance it.
+  Every other symbol, K or D, advances it.
+- K symbols are never scrambled.
+- D symbols inside an ordered set are not scrambled. Only TS1, TS2 and
+  EIEOS carry D symbols, and all three are 16 symbols long with symbol 1
+  being a D symbol, PAD or EIE. So: after a COM, look at symbol 1; if it is
+  one of those, symbols 1 to 15 pass clear. SKP, FTS and EIOS have only K
+  symbols after the COM.
+- `scr_dis` (Disable Scrambling from TS training control, and later
+  Compliance and Loopback) sends data clear while the LFSR keeps running.
+
+128b/130b (`pcie_pl_scr128b`):
+
+- LFSR G(X) = X^23 + X^21 + X^16 + X^8 + X^5 + X^2 + 1, one per lane,
+  advanced 8 bits per byte; next-state and XOR mask equations from
+  Appendix C.2 (`adv8`, `mask_of`).
+- Seed by Lane number modulo 8 (`lane_seed`): 1DBFBCh, 0607BBh, 1EC760h,
+  18C0DBh, 010F12h, 19CFC9h, 0277CEh, 1BB807h. The LTSSM (step D5) holds
+  `lane_seed` at the Lane number of the first Configuration.Idle while
+  LinkUp = 1. `lfsr_init` and `rst` load the seed.
+- The sync header is carried beside the bytes and never scrambled.
+- Block type is taken at `block_start` from the sync header and, for an
+  Ordered Set Block, from symbol 0 (never scrambled, so the receiver sees
+  the same value):
+
+  | Block | Scrambled | LFSR |
+  | --- | --- | --- |
+  | Data Block | all bytes | advances |
+  | TS1 / TS2 | symbols 1-15 (DC Balance not used, so 14-15 too) | advances |
+  | EIEOS | no | set to the seed after symbol 15 |
+  | SKP (AAh, or 99h at 32 GT/s), any length | no | held |
+  | FTS, SDS, EIOS | no | advances |
+
+- `lfsr` is the current LFSR value. The TX side feeds it to the SKP
+  Ordered Set (`pcie_pl_os_tx` `skp_lfsr`, Table 4-22); it is constant
+  during the SKP block because SKP does not advance it.
+- Bytes before the first `block_start` pass clear and do not advance.
+
