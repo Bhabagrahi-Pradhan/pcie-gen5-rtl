@@ -201,8 +201,9 @@ Spec re-check of this step against 2.6.1.2, Table 2-45, 2.9.1 and 7.4.
    UR for outstanding requests, the AXI side and retained config state are
    decided in that step.
 
-VCS results: see the PR for this refinement (tb_pcie_tl_fc_gate,
-tb_pcie_tl_ep_dl_if).
+VCS results (VCS Q-2020.03, branch refine/dl1-tl-dl-if @ 3e1cdd0, log
+row 23): `tb_pcie_tl_fc_gate` TB PASSED, `tb_pcie_tl_ep_dl_if` TB PASSED,
+0 tests failed, no compile warnings.
 
 ---
 
