@@ -54,12 +54,20 @@ endpoint function is rewritten here.
 | `pcie_dl_top.v` | DL top: wires cmsm, fc, tx, replay, dllp and rx; TL ports as spec 4.1, PL ports as spec 4.2 |
 | `../tb/pcie_pl_stub.v` | tb only: PL stand-in for one link direction with error injection (bit flip, Receiver Error, lost packet) |
 | `../tb/tb_pcie_dl_top.v` | two DLs over the stub: link up, feature exchange, FC, traffic with faults, link down/up |
-| `pcie_pl_os_tx.v` | PL: ordered set generator, one lane (TS1/TS2, EIOS, EIEOS, SKP, FTS, SDS; 8b/10b and 128b/130b) |
-| `pcie_pl_os_rx.v` | PL: ordered set parser, one lane, with identifier / parity / pattern checks |
+| `pcie_pl_os_tx.v` | PL: ordered set generator, one lane (TS1/TS2, EQ TS2 incl. 128b/130b, EIOS, EIEOS, SKP incl. Control SKP, FTS, SDS; 8b/10b and 128b/130b) |
+| `pcie_pl_os_rx.v` | PL: ordered set parser, one lane, with identifier / parity / pattern checks (Standard and Control SKP) |
 | `../tb/tb_pcie_pl_os.v` | self-checking OS generator/parser test against spec Tables 4-6 to 4-23 |
 | `pcie_pl_scr8b.v` | PL: 8b/10b scrambler/descrambler, one lane (spec 4.2.1.3): COM reset, SKP hold, K and ordered-set D symbols clear |
 | `pcie_pl_scr128b.v` | PL: 128b/130b scrambler/descrambler, one lane (spec 4.2.2.4): per-Lane seeds, TS / SKP / EIEOS / other OS block rules |
 | `../tb/tb_pcie_pl_scr.v` | self-checking scrambler test against spec Appendix C tables, plus scrambler-to-descrambler round trip |
+| `pcie_pl_tx.v` | PL: TX path for x1/x2/x4: packet buffer, 8b/10b framing (STP/SDP/END, Logical Idle) and 128b/130b Data Stream (STP/SDP/IDL/EDS tokens, sync headers), SKP schedule (Standard/Control), Control SKP on LTSSM request, Data Parity, LTSSM ordered sets (equalization fields per Lane), per-lane scramblers |
+| `../tb/tb_pcie_pl_tx.v` | x1 and x4 at 2.5/8/16/32 GT/s: packets through a receiver model, tokens, EDS before every ordered set, SKP content and interval |
+| `pcie_pl_rx.v` | PL: RX path for x1/x2/x4: lane deskew (SKP-only lock for L0s exit), descrambling, ordered set reports per lane, 8b/10b and 128b/130b deframing to DL beats, framing / Receiver errors, Data Parity check |
+| `../tb/tb_pcie_pl_rx.v` | pcie_pl_tx -> skewed lanes -> pcie_pl_rx at x1 and x4, all rates: beats equal, K-symbol, payload, IDL and STP Token error injection |
+| `pcie_pl_ltssm.v` | PL: LTSSM: Detect, Polling, Configuration (Link and Lane numbering), L0, Recovery with speed change up to 32.0 GT/s, Recovery.Equalization (EQ TS2 presets, Phases 0-3, preset search with a PHY figure of merit, settings kept per rate, redo), L0s, L1, L2, Disabled, Hot Reset; Downstream / Upstream Port by `PORT_TYPE` |
+| `../tb/tb_pcie_pl_ltssm.v` | Downstream Port <-> Upstream Port (LTSSM + TX + RX each) at x1 and x4: no receiver, Polling timeout, training to L0, data, retrain from both sides, speed change up and down, L0s both ways, L1, L2, equalization at 8.0 / 16.0 / 32.0 GT/s (presets, reject, status), kept settings, redo, Hot Reset, Disable, Disable Scrambling |
+| `pcie_pl_top.v` | PL top: `pcie_pl_ltssm` + `pcie_pl_tx` + `pcie_pl_rx`; DL interface, lane interface, LTSSM directives, Lane Equalization Control inputs, PHY equalization interface, status and error pulses; DL status (`pl_link_up`, `pl_timer_hold`, `pl_link_l0`) and DL retrain request |
+| `../tb/tb_pcie_pl_top.v` | DL + PL end to end at x1 and x4: two `pcie_dl_top` over two `pcie_pl_top`, TLP traffic at 2.5 GT/s, during speed changes with equalization to 32.0 GT/s, through a retrain, and after a Hot Reset |
 | `../tb/tb_pcie_tl_ep.v` | self-checking Verilog testbench (no UVM, no Python) |
 | `../tests/pcie_tl_ep/` | cocotb test: cocotbext `RootComplex` enumerates and drives the RTL |
 | `../sv/tl_ep_vip_top.sv` | VCS top: SIV VIP TL (RC) ↔ `siv_tl_cocotb_bridge` ↔ RTL EP |

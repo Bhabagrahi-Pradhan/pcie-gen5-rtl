@@ -33,6 +33,9 @@ Spec references are to the PCI Express Base Specification Revision 5.0 v1.0.
 - [Part D: Physical Layer](#part-d-physical-layer)
   - [D1. Ordered sets](#d1-ordered-sets)
   - [D2. Scramblers](#d2-scramblers)
+  - [D3. TX framing and SKP schedule](#d3-tx-framing-and-skp-schedule)
+  - [D4. RX: deskew, deframing and framing errors](#d4-rx-deskew-deframing-and-framing-errors)
+  - [D5. LTSSM part A: Detect to L0, Recovery, Disabled, Hot Reset](#d5-ltssm-part-a-detect-to-l0-recovery-disabled-hot-reset)
 
 ---
 
@@ -424,3 +427,393 @@ Both decide what to do from the symbols themselves, so no ordered-set
   during the SKP block because SKP does not advance it.
 - Bytes before the first `block_start` pass clear and do not advance.
 
+### D3. TX framing and SKP schedule
+
+Files: `rtl/pcie_pl_tx.v`; changes in `rtl/pcie_pl_os_tx.v` and
+`rtl/pcie_defines.vh`. Spec: 4.2.1.2, 4.2.2.3.1, 4.2.2.3.2, 4.2.7.2,
+4.2.7.3. Parameters: `NUM_LANES` (1, 2, 4), `SCRAMBLE_EN`, `PB_AW`,
+`SKP_INT_8B`, `SKP_INT_128B`.
+
+How the TX path is put together:
+
+1. **Packet buffer, store and forward.** A TLP or DLLP may never be
+   interrupted on the Link, and a 128b/130b STP Token carries the packet
+   length before the packet. Both are solved by buffering: DL beats go into a
+   FIFO, and a second small FIFO receives the packet's beat count when its
+   `last` beat arrives. A packet is started only when it is complete in the
+   buffer. Useful fact: a TLP's STP Length (token + TLP + LCRC in DWs) equals
+   its number of DL beats, because DL beat 0 (`{4'b0, seq, 16'h0}`) stands
+   where the STP Token goes.
+2. **Byte queue (12 bytes).** Each popped beat appends its bytes plus the
+   framing for the current encoding:
+
+   | Beat | 8b/10b | 128b/130b |
+   | --- | --- | --- |
+   | TLP beat 0 | STP (K), seq bytes (2) | STP Token (4): `{Len[3:0],1111b}`, `{FP, Len[10:4]}`, `{FCRC, seq[11:8]}`, `seq[7:0]` |
+   | DLLP beat 0 | SDP (K), DW0 | F0h ACh, DW0 |
+   | middle | 4 bytes | 4 bytes |
+   | last | bytes + END (K) | bytes |
+
+   With this every packet is a whole number of DWs on the Link. A new
+   packet is only started with an empty queue, so it always begins on Lane 0
+   and no PAD is needed for x1, x2, x4.
+3. **Word stage.** One DW (4 bytes) leaves the queue at a time and is spread
+   over the lanes: x4 one clock, x2 two clocks, x1 four clocks. Byte 0 goes
+   on Lane 0. With nothing to send the word is 00h (Logical Idle / IDL).
+4. **Blocks at 128b/130b.** A block is 16 clocks on every lane. A clock
+   counter marks `block_start` and sync header 10b for Data Blocks. The
+   last DW of a block is where EDS goes.
+5. **Ordered sets.** Each lane has a `pcie_pl_os_tx`. A lane mux takes the
+   ordered set byte when the generator is active, otherwise the word stage
+   byte. An ordered set is started one edge early so that its first symbol
+   follows the last data symbol with no gap and no overlap. In OS mode the
+   LTSSM's requests (`os_req` held until `os_ack`) run back to back. In DATA
+   mode a request closes the Data Stream first (packet end; EDS at
+   128b/130b) and then stops the stream.
+6. **SKP schedule.** A counter of Symbol Times (8b/10b) or of 16-clock
+   blocks (128b/130b) raises a pending count. Pending SKPs stop new packets
+   from starting. At 8b/10b the SKP goes at the next packet boundary; at
+   128b/130b the stream pads with IDL to the block's last DW, sends EDS, and
+   the SKP block follows. At 16.0 GT/s and up the SKPs in a Data Stream
+   alternate Standard and Control.
+7. **Scrambling and Data Parity.** Each lane has both scramblers (D2); the
+   rate selects one. Data Parity is the XOR of every scrambled Data Block
+   byte on the lane, reset by SDS, `lfsr_init`, a Standard SKP at 8.0 GT/s
+   or a Control SKP at 16.0 GT/s and up.
+
+Changes to `pcie_pl_os_tx` made in this step:
+
+- Control SKP (`skp_ctl`, Table 4-23): SKP_END_CTL 78h, then
+  `{parity x3, Margin CRC 0}`, 00h, 00h.
+- SKP bytes 13-15 now read `skp_lfsr` and `skp_data_parity` live instead
+  of latching them at start. The SKP does not advance the LFSR, and the last
+  Data Block byte has passed the scrambler long before symbol 13, so the
+  live value is the correct one. A value latched at start was one or two
+  bytes early because of the pipeline.
+
+Lessons:
+
+- Time every hand-over between two sources on a lane by the edge at which
+  each one's first byte appears. `pcie_pl_os_tx` shows its first symbol one
+  clock after `start`, so the start must be given while the last data word
+  is still on the lanes.
+- The rate must not change while an ordered set is still in flight.
+
+### D4. RX: deskew, deframing and framing errors
+
+Files: `rtl/pcie_pl_rx.v`; `rtl/pcie_pl_os_rx.v` gains `os_skp_ctl`.
+Spec: 4.2.1.2, 4.2.2.2, 4.2.2.3.3, 4.2.2.3.4, 4.2.4.8, 4.2.7.2.
+Parameters: `NUM_LANES` (1, 2, 4), `SCRAMBLE_EN`, `DSK_AW` (deskew depth).
+
+The RX path mirrors the TX path in reverse:
+
+1. **Deskew.** Every lane writes its symbols into a small FIFO. While not
+   aligned, a lane drops symbols until a marker is at its head (8b/10b COM,
+   128b/130b `block_start`). When every lane shows a marker, all lanes are
+   popped together from then on. A marker on some lanes but not all, or a
+   FIFO overflow, is a deskew error and alignment starts again. A rate
+   change or `realign` also restarts it. Maximum skew = FIFO depth - 1.
+2. **Descramble** each lane with the D2 blocks (same seeds, `lfsr_init`
+   shared with TX).
+3. **Ordered sets.** One `pcie_pl_os_rx` per lane. Link and lane numbers
+   are reported per lane (the LTSSM needs them for width and lane
+   numbering); the other TS fields come from Lane 0.
+4. **Data Stream parser.** One Symbol Time (all lanes, Lane 0 first) is
+   handled per clock. The parser runs as a short sequence of blocking steps
+   inside one clocked `always` block, one step per lane, so a x4 Symbol
+   Time can close one packet and open the next in the same clock.
+   - 8b/10b: Logical Idle 00h is skipped. STP starts a TLP: the two
+     sequence bytes become beat 0 (`{seq bytes, 16'h0}`, keep 1100b), then
+     each 4 bytes is a DW. The last DW is held back until END (last beat)
+     or EDB (last beat, nullified) arrives. SDP + 6 bytes + END gives the
+     two DLLP beats. Ordered sets (COM ...) are skipped by their length:
+     16 for TS1, TS2 and EIEOS, up to the last SKP for SKP, 4 for EIOS and
+     FTS. Anything else is a Receiver Error; a packet the DL has already
+     started is closed with `pl2dl_err` so the DL Naks it.
+   - 128b/130b: the Data Stream starts with the Data Block after SDS.
+     Tokens are decoded from the byte stream: IDL, SDP, STP (Frame CRC,
+     Frame Parity, Length checks), EDB, EDS. The STP Token gives beat 0
+     and the TLP length, so the parser counts DWs instead of looking for an
+     END. The TLP's last DW is held until the next byte shows whether an
+     EDB follows (then the TLP is passed as nullified).
+   - Block checks: Data Block after EDS, Ordered Set Block without EDS,
+     SKP followed by another Ordered Set Block, Ordered Set Block after
+     SDS, undefined sync header, and lanes that disagree. All are Framing
+     Errors: report, close the packet with `pl2dl_err`, stop the Data
+     Stream until the next SDS. A SKP after EDS keeps the stream; EIOS or
+     EIEOS ends it.
+5. **Beat FIFO.** The DL cannot stall the PL, but one Symbol Time can
+   finish two beats (for example the two DLLP beats). An 8-entry FIFO sends
+   them one per clock.
+6. **Data Parity.** XOR of the received (still scrambled) Data Block bytes
+   per lane, compared with the SKP parity bit after a Data Block. A
+   mismatch pulses `parity_err` for that lane; it is a Lane Error Status
+   event, not a Receiver Error. Reset as on the TX side. At 16.0 GT/s and
+   up only a Control SKP resets it, so one bad bit can be reported by a
+   Standard SKP and again by the next Control SKP.
+
+Lessons:
+
+- A TLP has at least 3 header DWs, so the smallest STP Length is 5 (token +
+  3 + LCRC). Lengths 2 to 4 are a permitted Framing Error check.
+- Keep the parser's working state as blocking variables in one clocked
+  block when one clock carries several symbols; it keeps the per-lane
+  steps readable and the result is the same as an unrolled combinational
+  chain.
+
+### D5. LTSSM part A: Detect to L0, Recovery, Disabled, Hot Reset
+
+Files: `rtl/pcie_pl_ltssm.v`; small additions to `rtl/pcie_pl_tx.v`
+(`tx_os_busy`, `tx_idle_sym`), `rtl/pcie_pl_rx.v` (`rx_sym`, `rx_idle`) and
+`rtl/pcie_defines.vh` (`` `PCIE_LTSSM_* `` state codes).
+Spec: 4.2.6.1 to 4.2.6.5, 4.2.6.9, 4.2.6.11, 4.2.4.1 (Training Control).
+Parameters: `PORT_TYPE` (EP = Upstream Port, RP = Downstream Port),
+`NUM_LANES`, `MAX_RATE` (rates advertised), `N_FTS`, `LINK_NUM`
+(Downstream Port), `MS_CYC` (clocks per ms at 2.5 GT/s).
+
+The LTSSM drives `pcie_pl_tx` (mode, ordered set requests and TS fields)
+and reads `pcie_pl_rx` (ordered set reports, idle data).
+
+1. **State codes** in `pcie_defines.vh`, one 6-bit code per substate, so
+   the RAL / debug registers and the VIP adapter can use the same names.
+   Codes for later steps (Recovery.Speed, Recovery.Equalization, L0s, L1,
+   L2, Loopback, Polling.Compliance) are reserved now.
+2. **Received TS conditions.** Every rule in 4.2.6 is "N consecutive TS1 /
+   TS2 with property X on any / all lanes". So for each lane and each
+   property (PAD numbers, numbers equal to the transmitted ones, Hot Reset
+   bit, Disable Link bit, Disable Scrambling bit, Lane number changed since
+   entering Lanenum.Wait, ...) there is a 4-bit counter. A TS with the
+   property and identical to the previous TS on that lane counts up; a TS
+   without it, a bad TS or another ordered set (not SKP / EIEOS) clears it.
+   All counters clear on every state change, so a count always means
+   "since entering this state". Small any/all reductions give "on any
+   lane >= 2", "on all lanes >= 8" and so on.
+3. **Transmit counts** use `tx_os_ack` and the kind requested one clock
+   earlier: TS1 sent in the state (1024 in Polling.Active, 16 in
+   Disabled), TS2 sent after the first TS2 (or TS1) was received ("16 TS2
+   sent after receiving one"), Idle Symbol Times sent after the first idle
+   was received (`tx_idle_sym`).
+4. **Timer.** One ms counter that restarts on every state change. The
+   clock runs one symbol per lane, so its frequency follows the rate; the
+   ms length is `MS_CYC << rate`.
+5. **States written in this step:**
+   - Detect.Quiet (12 ms or Electrical Idle exit, 2.5 GT/s, LinkUp = 0),
+     Detect.Active (all lanes must detect a receiver).
+   - Polling.Active (TS1 PAD/PAD; 1024 sent and 8 received on all lanes,
+     or the 24 ms rule), Polling.Configuration (TS2 PAD/PAD).
+   - Configuration: Downstream Port sends its Link number, waits for it to
+     come back on all lanes, numbers the lanes 0..n-1, waits for the
+     numbers to come back, sends TS2. Upstream Port waits for the Link
+     number on all lanes, echoes it, then echoes the Lane numbers (its own
+     numbers if they differ: no Lane reversal), goes to Complete on TS2.
+     Configuration.Complete records the partner N_FTS and data rates and
+     decides Disable Scrambling. Configuration.Idle sends Idle data and
+     sets LinkUp.
+   - L0, and Recovery without a speed change: RcvrLock (8 matching TS on
+     all lanes), RcvrCfg (8 matching TS2 and 16 sent; 8 mismatching TS1
+     goes to Configuration), Recovery.Idle (Idle data to L0). Recovery is
+     needed here because Hot Reset and Disabled are entered from
+     Recovery.Idle once the link is up.
+   - Disabled: 16 TS1 with Disable Link, EIOSQ (two EIOS at 5.0 GT/s),
+     wait for the last ordered set to leave (`tx_os_busy`), Electrical
+     Idle. A Downstream Port leaves when no longer directed; an Upstream
+     Port leaves on Electrical Idle exit.
+   - Hot Reset: TS1 with Hot Reset bit. The Downstream Port stays while
+     directed once the partner echoes it; the Upstream Port stays while
+     the TS1 keep arriving, and leaves 2 ms after they stop.
+6. **What waits for later steps:** speed change, Recovery.Speed and
+   Recovery.Equalization (D6/D7), L0s, L1 and L2 (D6), Polling.Compliance
+   and Loopback (deferred with D8; where the spec goes to
+   Polling.Compliance the LTSSM goes to Detect), link width downsizing and
+   Lane reversal (the link uses all `NUM_LANES` lanes).
+
+Lessons:
+
+- Write each spec rule as one condition counter plus an any/all check; the
+  state machine then reads almost like the spec text.
+- "Consecutive" means identical TS one after another: compare each TS with
+  the previous one on that lane, not only the property being counted.
+- Count transmitted ordered sets by the acknowledge of the request, with
+  the kind registered one clock back, because the acknowledge arrives one
+  clock after the start.
+
+
+### D6. LTSSM part B: speed change, L0s, L1, L2
+
+Files: `rtl/pcie_pl_ltssm.v`; small additions to `rtl/pcie_pl_tx.v`
+(`os_skp_ctl`: send a Control SKP when asked) and `rtl/pcie_pl_rx.v`
+(`dsk_skp`: deskew on SKP only); two fixes in step 1 and step 4 files.
+Spec: 4.2.6.4 (Recovery), 4.2.6.6 (L0), 4.2.6.7 (L0s), 4.2.6.8 (L1),
+4.2.6.9 (L2), 4.2.4.4 (EIEOS rules), 4.2.5 (Electrical Idle sequences).
+New parameters: `L0S_EN`, `TX_IDLE_MIN` (minimum Electrical Idle time in
+clocks before an exit). New inputs: `target_rate`, `dir_speed_change`
+(pulse), `dir_l0s`, `dir_l1`, `dir_l2` (levels, from the power management
+logic above).
+
+1. **Rates.** Two functions: `rates_upto` (the rate bits up to a limit) and
+   `common_rate` (highest rate both sides advertise). Recovery advertises
+   rates up to min(`MAX_RATE`, `target_rate`). A sticky flag records that
+   the partner advertised more than 2.5 GT/s since Detect, because during a
+   speed change the partner's TS may carry only its capped rates.
+2. **Speed change** (directed_speed_change, changed_speed_recovery,
+   successful_speed_negotiation flags as in the spec):
+   - L0 -> Recovery.RcvrLock when directed and the common rate differs from
+     the current one; RcvrLock sends TS1 with the speed change bit and sets
+     the flag on 8 such TS1 received.
+   - Recovery.RcvrCfg -> Recovery.Speed when 8 TS2 with the speed change bit
+     were received (latched, so a partner that leaves first is still seen)
+     and enough TS2 were sent after that (32 at 8b/10b, 128 at 128b/130b).
+   - Recovery.Speed: EIOSQ, wait for the last ordered set to leave, wait for
+     the partner's EIOS or Electrical Idle, change rate (common rate on
+     success, back to the L0 rate if the change failed, else 2.5 GT/s),
+     re-init the scramblers, wait 1 us (6 us after a failed change), then
+     Recovery.RcvrLock with a deskew realign.
+   - EIEOS before the first TS1 and after every 32 TS1/TS2 at 5.0 GT/s and
+     in 128b/130b, as 4.2.4.4 asks.
+3. **Control SKP at 16 GT/s and above:** before SDS the LTSSM asks
+   `pcie_pl_tx` for a Control SKP (`tx_os_skp_ctl`), then SDS.
+4. **L0s** (both directions are independent):
+   - Tx_L0s: EIOS (EIOSQ), Electrical Idle for at least `TX_IDLE_MIN`,
+     then exit: (EIEOS at 5.0 GT/s) N_FTS FTS, one SKP, back to data.
+   - Rx_L0s: EIOS -> Entry -> Idle (Electrical Idle) -> FTS on Electrical
+     Idle exit: realign, `dsk_skp` = 1 so the deskew locks only on the SKP
+     after the FTS, back to L0 when every lane sees that SKP. A timeout
+     from the partner N_FTS goes to Recovery.
+   - `ltssm_state` shows L0s while either direction is in L0s.
+5. **L1 and L2:** when directed, EIOSQ and Electrical Idle. L1 leaves to
+   Recovery after `TX_IDLE_MIN` on Electrical Idle exit or when no longer
+   directed. L2 goes to Detect (Upstream Port on Electrical Idle exit,
+   Downstream Port when no longer directed).
+6. **Fixes found by this step's test:**
+   - `pcie_pl_os_rx`: an old SKP symbol ended the next ordered set; the SKP
+     end check now ignores the first symbol of a new ordered set.
+   - `pcie_pl_rx` deskew: after a realign a lane could lock on a marker
+     older than the other lanes. While not aligned, a full lane whose head
+     is a marker is emptied; a deskew error empties all lanes.
+   - `pcie_pl_rx` deskew with `dsk_skp`: FTS repeat every 4 symbols, less
+     than the allowed lane skew, so locking on an FTS COM can pick the
+     wrong FTS on some lanes. In Rx_L0s.FTS only a COM followed by SKP is a
+     deskew marker.
+7. **What waits for later steps:** rates above 5.0 GT/s (they need
+   Equalization, D7; the 128b/130b paths are written but not exercised
+   yet), L1 PM Substates, Beacon, Extended Synch. At 5.0 GT/s Tx_L0s.FTS
+   sends a full EIEOS before the FTS, which covers the 4-8 EIE symbols.
+
+Lessons:
+
+- Latch a "received N" condition when the partner may leave the state
+  first; its EIOS clears the consecutive-TS counters.
+- A deskew marker must repeat less often than the maximum skew. FTS do
+  not, so deskew on the SKP that follows them.
+- Every new LTSSM path finds bugs in the earlier blocks (ordered set
+  parser, deskew), so run the older block tests again after each change.
+
+### D7. Equalization (8.0 GT/s and above)
+
+Files: `rtl/pcie_pl_ltssm.v` (Recovery.Equalization and the EQ TS2 /
+start_equalization_w_preset handling); `rtl/pcie_pl_tx.v` and
+`rtl/pcie_pl_rx.v` (equalization symbols 6-9 per Lane);
+`rtl/pcie_pl_os_tx.v` / `rtl/pcie_pl_os_rx.v` (128b/130b EQ TS2, preset in
+symbol 7).
+Spec: 4.2.3 (procedure, coefficient rules, preset encoding), 4.2.6.4.1
+(RcvrLock), 4.2.6.4.2 (Recovery.Equalization), 4.2.6.4.4 (RcvrCfg, EQ TS2),
+Table 8-1 (preset ratios).
+New parameters: `EQ_PH23`, `EQ_FS`, `EQ_LF`, `EQ_TRY`, `EQ_TX_SUP`,
+`EQ_RQ_US`. New inputs: `eq_ctl_8g` / `eq_ctl_16g` / `eq_ctl_32g` (Lane
+Equalization Control register fields), `dir_eq` (Perform Equalization),
+`eq_eval_done` / `eq_eval_fom`. New outputs: `eq_eval_start`,
+`eq_eval_preset`, `tx_preset`, `tx_coef`, `eq_status`.
+
+1. **Per-Lane fields.** Every Lane has its own preset and coefficients, so
+   the TS symbols 6-9 became per-Lane buses between the LTSSM and
+   `pcie_pl_tx` / `pcie_pl_rx`. The ordered set blocks gained the
+   128b/130b EQ TS2 (symbol 7 bit 7 set, preset in bits 6:3).
+2. **One rate at a time.** Recovery advertises rates only up to the lowest
+   rate not yet equalized (equalization_done per rate, cleared in Detect),
+   so a Link equalizes 8.0, then 16.0, then 32.0 GT/s, as 4.2.3 expects.
+3. **Announcing presets.** In Recovery.RcvrCfg before a change to a rate not
+   yet equalized, the Downstream Port sends EQ TS2 (8b/10b, for 8.0 GT/s)
+   or 128b/130b EQ TS2 with the Upstream Port's preset from its register.
+   The Upstream Port records the preset from eight such TS2 per Lane.
+   Recovery.RcvrCfg -> Recovery.Speed needs eight EQ TS2 on all Lanes. At
+   128b/130b the 128 TS2 sent after the first one received are not reset
+   by EIEOS (only the 8b/10b count of 32 is).
+4. **Starting setting.** Recovery.Speed sets start_equalization_w_preset
+   and loads the starting preset (Downstream Port: its register field;
+   Upstream Port: the preset received, or P4 if none or not supported, with
+   Reject Coefficient Values in Phase 0). If the rate was equalized before,
+   the kept setting for that rate is loaded instead. Recovery.RcvrLock goes
+   straight to Recovery.Equalization when the variable is set.
+5. **Phases.** One state, a phase register, and its own timer per phase:
+   - Downstream Port: 1 (EC 01b, FS / LF / post-cursor) -> 2 (answer) -> 3
+     (ask) -> RcvrLock. With `EQ_PH23` = 0 it goes from Phase 1 to RcvrLock.
+   - Upstream Port: 0 (EC 00b) -> 1 -> 2 (ask) -> 3 (answer) -> RcvrLock,
+     or 1 -> RcvrLock on eight TS1 with EC 00b.
+   - Timeouts (12 / 24 / 32 ms) go to Recovery.Speed with
+     successful_speed_negotiation = 0, back to the rate before Recovery.
+   - Recovery.RcvrLock -> RcvrCfg now also needs EC 00b in the TS1.
+6. **Answering.** Two identical TS1 with this phase's EC hold a request. A
+   supported preset (`EQ_TX_SUP`) or legal coefficients (rule 4 of 4.2.3.1:
+   pre-cursor <= FS/4, sum = FS, cursor - pre - post >= LF) are applied and
+   reflected; otherwise the request is reflected with Reject Coefficient
+   Values and the setting is not changed.
+7. **Asking.** Each preset of `EQ_TRY` is requested on all Lanes. Once two
+   TS1 reflect it (held at least 1 us, at most `EQ_RQ_US`), `eq_eval_start`
+   asks the PHY to judge the received signal; `eq_eval_fom` gives a figure
+   of merit per Lane. The best accepted preset per Lane (the partner's
+   starting preset if none) is requested last and kept. A rejected or
+   unanswered preset is never chosen.
+8. **Keeping settings.** On leaving Recovery.Equalization the setting in
+   use is stored for that rate and loaded again on a later change to it
+   without equalizing (for example 5.0 -> 32.0 GT/s after all rates were
+   equalized).
+9. **Status and redo.** `eq_status` holds the Phase 1/2/3 Successful and
+   Complete bits per rate. `dir_eq` (Perform Equalization) at 8.0 GT/s and
+   up takes the Downstream Port L0 -> RcvrLock -> Recovery.Equalization; the
+   Upstream Port follows on eight TS1 with EC not 00b.
+10. **Not done:** coefficient searches (presets only), equalization bypass
+    to 32.0 GT/s and No Equalization Needed, precoding, Retimer
+    Equalization Extend, Request Equalization / Quiesce Guarantee, the
+    Upstream Port's own 128b/130b EQ TS2, and the 1 ms rule for EQ TS2
+    seen on only some Lanes.
+
+Lessons:
+
+- Keep the TS symbols 6-9 in the "identical TS" compare: during
+  equalization they change while everything else stays the same.
+- Separate what is sent in the TS1 (reflected request, reject bit) from the
+  setting in use: a rejected request is reflected but not applied.
+- Clear the reflection counters when a new request goes out, or an older
+  reflection still counted is taken as the answer.
+- Read each spec count rule for both encodings: the "no EIEOS in between"
+  part of the RcvrCfg TS2 count applies to 8b/10b only.
+
+### D8. PL top
+
+Files: `rtl/pcie_pl_top.v`.
+Spec: 3.6.2.1 (DL directs Recovery on REPLAY_NUM rollover; replay timer
+held in Recovery / Configuration), 4.2 (layer boundary).
+
+1. **One wrapper, no logic of its own.** `pcie_pl_top` instantiates
+   `pcie_pl_ltssm`, `pcie_pl_tx` and `pcie_pl_rx` and wires them as the
+   step tests did: TS fields and ordered set requests LTSSM -> TX, ordered
+   set reports RX -> LTSSM, rate / scrambler control / LFSR init / lane
+   seeds to both, realign and SKP-only deskew to RX.
+2. **Ports to the outside**, grouped like the TL and DL tops: DL interface
+   (`dl2pl_*` / `pl2dl_*`, the same names as `pcie_dl_top`), lane interface
+   (D2), LTSSM directives and Lane Equalization Control values (for the
+   registers), the PHY equalization interface, status and error pulses.
+3. **DL status signals** come from the LTSSM state: `pl_link_up` = LinkUp,
+   `pl_timer_hold` = Configuration or Recovery (codes 5 to 15),
+   `pl_link_l0` = L0 or L0s. The DL's REPLAY_NUM rollover pulse
+   (`dl_retrain`) is ORed into Retrain Link.
+4. **Parameters** pass straight through to the three blocks (port type,
+   lanes, rates, N_FTS, timers, equalization, scrambling, buffer sizes).
+   NUM_LANES is 1, 2 or 4 for now (TX / RX beat width).
+
+Lessons:
+
+- Build the top only after every block has its own test; the top then
+  needs no fixes, and its test checks the layers together (DL over real
+  PL with speed changes, equalization, retrain and Hot Reset) rather than
+  the blocks again.
