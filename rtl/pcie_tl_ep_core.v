@@ -54,7 +54,8 @@ module pcie_tl_ep_core #(
     parameter integer PAYLOAD_LE      = 0
 ) (
     input  wire        clk,
-    input  wire        rst,
+    input  wire        rst,             // TL reset: rst or DL_Down
+    input  wire        rst_sticky,      // sticky config bits only: rst
 
     // ---- RX TLP stream (link partner -> endpoint) ----
     input  wire        rx_valid,
@@ -214,7 +215,7 @@ module pcie_tl_ep_core #(
         .MPS_SUPPORTED(MPS_SUPPORTED), .MSI_MMC(MSI_MMC),
         .MAX_LINK_SPEED(MAX_LINK_SPEED), .MAX_LINK_WIDTH(MAX_LINK_WIDTH), .INT_PIN(8'h00)
     ) u_cfg (
-        .clk(clk), .rst(rst),
+        .clk(clk), .rst(rst), .rst_sticky(rst_sticky),
         .rd_reg(h_cfg_reg), .rd_data(cfg_rd_data),
         .wr_en(cfg_wr_en), .wr_reg(cfg_wr_reg), .wr_data(cfg_wr_data), .wr_be(cfg_wr_be),
         .cap_bus_en(cap_bus_en), .cap_bus(h_cfg_bus),
