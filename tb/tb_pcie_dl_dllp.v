@@ -7,6 +7,9 @@
 //   * loops each built DLLP into the checker and checks the decode
 //   * a corrupted CRC gives rx_bad_dllp only; reserved / MR-IOV types and
 //     FC types with bit 3 set give rx_unsup only
+//   * non-zero Reserved fields are ignored (3.6.2.2) in Ack, Nak, PM, NOP
+//   * maximum field values: seq FFFh (Ack/Nak), every FC kind x type x
+//     HdrScale x DataScale with VC 7, HdrFC FFh, DataFC FFFh; Vendor FFFFFFh
 // Prints "TB PASSED" or "TB FAILED: n errors".
 // =============================================================================
 `timescale 1ns/1ps
@@ -106,7 +109,8 @@ module tb_pcie_dl_dllp;
     reg  [31:0] raw_dw = 0;
     pcie_dl_crc16 u_ref (.dllp(raw_dw), .crc_field(raw_crc));
 
-    integer i;
+    integer i, a, b, c, d;
+    reg [1:0] hi;
     initial begin
         repeat (2) @(posedge clk); #1;
         rst = 0;
@@ -186,6 +190,39 @@ module tb_pcie_dl_dllp;
         // reserved bits in Ack are ignored
         raw_dw = 32'h00FF_F123; #1; send_raw(raw_dw, raw_crc);
         if (!(ack && rseq == 12'h123)) fail("Ack with reserved bits set");
+        // reserved bits in Nak, PM and NOP are ignored
+        raw_dw = 32'h10FF_FABC; #1; send_raw(raw_dw, raw_crc);
+        if (!(nak && rseq == 12'hABC)) fail("Nak with reserved bits set");
+        raw_dw = 32'h20FF_FFFF; #1; send_raw(raw_dw, raw_crc);
+        if (!(pm && rpmt == 3'd0)) fail("PM_Enter_L1 with reserved bits set");
+        raw_dw = 32'h24AB_CDEF; #1; send_raw(raw_dw, raw_crc);
+        if (!(pm && rpmt == 3'd4)) fail("PM_Request_Ack with reserved bits set");
+        raw_dw = 32'h31FF_FFFF; #1; send_raw(raw_dw, raw_crc);
+        if (!(nop && !unsup)) fail("NOP with all-ones content");
+
+        // ---- maximum field values ----
+        kind = `PCIE_DLLP_ACK; seq = 12'hFFF;
+        build_check(32'h0000_0FFF, 0, 0);
+        if (!(ack && rseq == 12'hFFF)) fail("Ack seq FFF");
+        kind = `PCIE_DLLP_NAK;
+        build_check(32'h1000_0FFF, 0, 0);
+        if (!(nak && rseq == 12'hFFF)) fail("Nak seq FFF");
+        kind = `PCIE_DLLP_VENDOR; vend = 24'hFFFFFF;
+        build_check(32'h30FF_FFFF, 0, 0);
+        if (!(vnd && rvend == 24'hFFFFFF)) fail("Vendor FFFFFF");
+        kind = `PCIE_DLLP_FC; vc = 3'd7; hfc = 8'hFF; dfc = 12'hFFF;
+        for (a = 0; a < 3; a = a + 1)
+            for (b = 0; b < 3; b = b + 1)
+                for (c = 0; c < 4; c = c + 1)
+                    for (d = 0; d < 4; d = d + 1) begin
+                        fck = a; fct = b; hs = c; ds = d;
+                        hi = (a == `PCIE_FCK_INIT1) ? 2'b01 :
+                             (a == `PCIE_FCK_INIT2) ? 2'b11 : 2'b10;
+                        build_check({hi, fct, 1'b0, 3'd7, hs, 8'hFF, ds, 12'hFFF}, 0, 0);
+                        if (!(fc && rfck == fck && rfct == fct && rvc == 3'd7 &&
+                              rhs == hs && rhfc == 8'hFF && rds == ds && rdfc == 12'hFFF))
+                            fail("FC max fields decode");
+                    end
 
         if (errors == 0) $display("TB PASSED");
         else             $display("TB FAILED: %0d errors", errors);

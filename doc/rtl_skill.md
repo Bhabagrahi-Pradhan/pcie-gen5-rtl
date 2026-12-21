@@ -278,6 +278,21 @@ File: `rtl/pcie_dl_dllp.v`. Spec: 3.5, Table 3-3, Figures 3-5 to 3-12.
 - Layout on the bus, byte 0 in `[31:24]`: FC = `[26:24]` VC,
   `[23:22]` HdrScale, `[21:14]` HdrFC, `[13:12]` DataScale, `[11:0]` DataFC.
 
+#### C2 refinement (refine/base, 2026-12-21)
+
+Spec re-check against 3.5, Table 3-3, Figures 3-5 to 3-12 and 3.6.2.2: type
+encodings, field positions, Bad DLLP on CRC failure, reserved / MR-IOV types
+discarded without error (MRInit only used by DL_Feature), Reserved fields
+ignored. No RTL change. Checks added to `tb_pcie_dl_dllp` (user chose these;
+a full 256-type sweep and CRC vectors for every built DLLP were skipped):
+
+1. **Reserved fields ignored**: Nak `10FF_FABCh` decodes seq ABCh; PM
+   `20FF_FFFFh` and `24AB_CDEFh` decode PM_Enter_L1 / PM_Request_Ack; NOP
+   `31FF_FFFFh` gives only the NOP pulse.
+2. **Maximum field values**: Ack/Nak seq FFFh; Vendor FFFFFFh; every FC kind
+   (InitFC1/InitFC2/UpdateFC) x type (P/NP/Cpl) x HdrScale x DataScale
+   (00b-11b) with VC 7, HdrFC FFh, DataFC FFFh: body and decode checked.
+
 ### C3. DLCMSM and Data Link Feature Exchange
 
 File: `rtl/pcie_dl_cmsm.v`. Spec: 3.2, 3.2.1, 3.3.
