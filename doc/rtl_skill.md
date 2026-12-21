@@ -316,6 +316,29 @@ Parameters: `FEAT_SUPPORT`, `SURPRISE_DOWN_CAP`, `FEAT_TX_INTERVAL`.
   whole DL_Active period).
 - `scaled_fc_active` = local and remote Scaled FC bit, remote valid.
 
+#### C3 refinement (refine/base, 2026-12-21)
+
+Spec re-check against 3.2.1 and 3.3: state exits, DL_Down/DL_Up reporting
+(DL_Up in FC_INIT2), remote fields cleared on DL_Feature entry, Feature Ack =
+Remote Valid, first Feature DLLP recorded, repeat timer paused in
+Recovery/Configuration, exits on InitFC1 / MRInit / Feature Ack, Surprise
+Down blocking until a clean return to DL_Active. No RTL change. Checks added
+to `tb_pcie_dl_cmsm`:
+
+1. **Only InitFC1 ends DL_Feature among FC DLLPs**: UpdateFC and InitFC2
+   keep the DLCMSM in DL_Feature (user decision: follow 3.3 exactly).
+2. **Feature DLLP outside DL_Feature ignored**: one received in DL_Init is
+   not recorded; one received in DL_Active (Ack = 1, 7FFFFEh) does not
+   change the recorded remote fields.
+3. **FEAT_SUPPORT = 0** (second instance, `feat_ex_en` = 1): goes
+   DL_Inactive -> DL_Init directly, never requests or records a Feature DLLP.
+
+Note for the configuration / RAL step (no change now, user decision):
+Table 3-1 requires Scaled Flow Control support (Local Data Link Feature
+Supported bit 0 = 1) in Ports that support 16.0 GT/s or higher. In this RTL
+the bit comes from the `local_feat` input, so the config space must default
+it to 1 for a Gen4/Gen5 port.
+
 ### C4. Flow Control
 
 File: `rtl/pcie_dl_fc.v`. Spec: 2.6.1, 3.4, 3.4.2, Table 3-4.
