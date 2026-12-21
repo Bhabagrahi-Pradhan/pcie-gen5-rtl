@@ -260,6 +260,9 @@ added:
    the 32 bits of an Ack DLLP flipped once changes the CRC field.
 5. The inverted LCRC of a nullified TLP is checked with DL TX (C5/step 6).
 
+VCS results (VCS Q-2020.03, refine/dl2-crc @ c733d69, log row 24):
+`tb_pcie_dl_crc` TB PASSED, 0 tests failed, no compile warnings.
+
 ### C2. DLLP builder and checker
 
 File: `rtl/pcie_dl_dllp.v`. Spec: 3.5, Table 3-3, Figures 3-5 to 3-12.
