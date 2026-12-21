@@ -339,6 +339,10 @@ Supported bit 0 = 1) in Ports that support 16.0 GT/s or higher. In this RTL
 the bit comes from the `local_feat` input, so the config space must default
 it to 1 for a Gen4/Gen5 port.
 
+VCS results (VCS Q-2020.03, refine/dl4-cmsm @ 69cb008, log row 27):
+`tb_pcie_dl_cmsm` TB PASSED, 0 tests failed, no warnings. (Row 26: first
+run @ fb36389 failed to compile, `errors` used before its declaration.)
+
 ### C4. Flow Control
 
 File: `rtl/pcie_dl_fc.v`. Spec: 2.6.1, 3.4, 3.4.2, Table 3-4.
