@@ -278,6 +278,24 @@ File: `rtl/pcie_dl_dllp.v`. Spec: 3.5, Table 3-3, Figures 3-5 to 3-12.
 - Layout on the bus, byte 0 in `[31:24]`: FC = `[26:24]` VC,
   `[23:22]` HdrScale, `[21:14]` HdrFC, `[13:12]` DataScale, `[11:0]` DataFC.
 
+#### C2 refinement (refine/base, 2026-12-21)
+
+Spec re-check against 3.5, Table 3-3, Figures 3-5 to 3-12 and 3.6.2.2: type
+encodings, field positions, Bad DLLP on CRC failure, reserved / MR-IOV types
+discarded without error (MRInit only used by DL_Feature), Reserved fields
+ignored. No RTL change. Checks added to `tb_pcie_dl_dllp` (user chose these;
+a full 256-type sweep and CRC vectors for every built DLLP were skipped):
+
+1. **Reserved fields ignored**: Nak `10FF_FABCh` decodes seq ABCh; PM
+   `20FF_FFFFh` and `24AB_CDEFh` decode PM_Enter_L1 / PM_Request_Ack; NOP
+   `31FF_FFFFh` gives only the NOP pulse.
+2. **Maximum field values**: Ack/Nak seq FFFh; Vendor FFFFFFh; every FC kind
+   (InitFC1/InitFC2/UpdateFC) x type (P/NP/Cpl) x HdrScale x DataScale
+   (00b-11b) with VC 7, HdrFC FFh, DataFC FFFh: body and decode checked.
+
+VCS results (VCS Q-2020.03, refine/dl3-dllp @ 1842c9a, log row 25):
+`tb_pcie_dl_dllp` TB PASSED, 0 tests failed, no compile warnings.
+
 ### C3. DLCMSM and Data Link Feature Exchange
 
 File: `rtl/pcie_dl_cmsm.v`. Spec: 3.2, 3.2.1, 3.3.
@@ -297,6 +315,33 @@ Parameters: `FEAT_SUPPORT`, `SURPRISE_DOWN_CAP`, `FEAT_TX_INTERVAL`.
   `SURPRISE_DOWN_CAP` and no blocking case (`sd_block`, latched for the
   whole DL_Active period).
 - `scaled_fc_active` = local and remote Scaled FC bit, remote valid.
+
+#### C3 refinement (refine/base, 2026-12-21)
+
+Spec re-check against 3.2.1 and 3.3: state exits, DL_Down/DL_Up reporting
+(DL_Up in FC_INIT2), remote fields cleared on DL_Feature entry, Feature Ack =
+Remote Valid, first Feature DLLP recorded, repeat timer paused in
+Recovery/Configuration, exits on InitFC1 / MRInit / Feature Ack, Surprise
+Down blocking until a clean return to DL_Active. No RTL change. Checks added
+to `tb_pcie_dl_cmsm`:
+
+1. **Only InitFC1 ends DL_Feature among FC DLLPs**: UpdateFC and InitFC2
+   keep the DLCMSM in DL_Feature (user decision: follow 3.3 exactly).
+2. **Feature DLLP outside DL_Feature ignored**: one received in DL_Init is
+   not recorded; one received in DL_Active (Ack = 1, 7FFFFEh) does not
+   change the recorded remote fields.
+3. **FEAT_SUPPORT = 0** (second instance, `feat_ex_en` = 1): goes
+   DL_Inactive -> DL_Init directly, never requests or records a Feature DLLP.
+
+Note for the configuration / RAL step (no change now, user decision):
+Table 3-1 requires Scaled Flow Control support (Local Data Link Feature
+Supported bit 0 = 1) in Ports that support 16.0 GT/s or higher. In this RTL
+the bit comes from the `local_feat` input, so the config space must default
+it to 1 for a Gen4/Gen5 port.
+
+VCS results (VCS Q-2020.03, refine/dl4-cmsm @ 69cb008, log row 27):
+`tb_pcie_dl_cmsm` TB PASSED, 0 tests failed, no warnings. (Row 26: first
+run @ fb36389 failed to compile, `errors` used before its declaration.)
 
 ### C4. Flow Control
 
