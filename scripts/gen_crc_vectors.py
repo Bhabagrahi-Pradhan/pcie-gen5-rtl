@@ -63,5 +63,31 @@ if len(sys.argv)>1:
         for i,d in enumerate(dws):
             out.append(f"tlp[{i}] = 32'h{d:08x};")
         out.append(f"check32(12'h{seq:03x}, {len(dws)}, 32'h{lcrc(bs):08x});")
+    # maximum-size TLP: 4-DW MWr header (Length 0 = 1024 DW, TD = 1),
+    # 1024 payload DWs and a 1-DW ECRC = 1029 DWs
+    mx=[0x60008000,0x0100000F,0x00000000,0x10000000]+[random.getrandbits(32) for _ in range(1025)]
+    bs=bytes([0x0A,0xBC])+b''.join(d.to_bytes(4,'big') for d in mx)
+    out.append("// maximum-size TLP (1029 DW)")
+    out.append("n = 0;")
+    for i,d in enumerate(mx):
+        out.append(f"tlp[{i}] = 32'h{d:08x};")
+    out.append(f"check32(12'habc, {len(mx)}, 32'h{lcrc(bs):08x});")
+    # back-to-back: packet B starts (in_init) on the clock right after A's last group
+    out.append("// back-to-back packets")
+    for _ in range(4):
+        sa,sb=random.randrange(4096),random.randrange(4096)
+        da=[random.getrandbits(32) for _ in range(random.randrange(1,12))]
+        db=[random.getrandbits(32) for _ in range(random.randrange(1,12))]
+        ea=lcrc(bytes([sa>>8,sa&0xFF])+b''.join(d.to_bytes(4,'big') for d in da))
+        eb=lcrc(bytes([sb>>8,sb&0xFF])+b''.join(d.to_bytes(4,'big') for d in db))
+        for i,d in enumerate(da): out.append(f"tlp[{i}] = 32'h{d:08x};")
+        for i,d in enumerate(db): out.append(f"tlp2[{i}] = 32'h{d:08x};")
+        out.append(f"check_b2b(12'h{sa:03x}, {len(da)}, 32'h{ea:08x}, 12'h{sb:03x}, {len(db)}, 32'h{eb:08x});")
+    # single-bit error detection on a CfgRd0 TLP and on an Ack DLLP
+    out.append("// single-bit errors")
+    fl=[0x04000001,0x0100010F,0x00000000]
+    for i,d in enumerate(fl): out.append(f"tlp[{i}] = 32'h{d:08x};")
+    out.append(f"check_flips(12'h000, 3, 32'h{lcrc(bytes([0,0])+b''.join(d.to_bytes(4,'big') for d in fl)):08x});")
+    out.append(f"check_flips16(32'h00000000, 16'h{crc16(bytes(4)):04x});")
     open(sys.argv[1]+'/pcie_dl_crc_vectors.vh','w').write("\n".join(out)+"\n")
     print("wrote", sys.argv[1]+'/pcie_dl_crc_vectors.vh')
