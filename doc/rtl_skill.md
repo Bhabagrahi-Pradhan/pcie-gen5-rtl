@@ -167,6 +167,44 @@ What was done:
    Max Link Width) replace the old `MAX_LINK_WIDTH`, checked by
    `pcie_param_check`.
 
+#### B2 refinement (refine/base, 2026-12-17)
+
+Spec re-check of this step against 2.6.1.2, Table 2-45, 2.9.1 and 7.4.
+
+1. **Sticky bit kept through DL_Down** (2.9.1: an Upstream Port resets all
+   registers on DL_Down *except sticky ones*, 7.4). Device Control bit 10,
+   Aux Power PM Enable (RWS), now lives in its own flop `aux_pm_en` in
+   `pcie_tl_ep_cfg`, reset by the new `rst_sticky` input. `pcie_tl_ep`
+   drives `rst_sticky` from `rst` only; the rest of the TL still uses
+   `rst || !dl_up`. Decision (user): this bit is reset by `rst` only.
+2. **Gate boundary vectors** (`pcie_tl_fc_gate`, Equations 2-2/2-3), run for
+   scales 00b/01b/10b/11b (FS 8/12, 8/12, 10/14, 12/16), CREDITS_CONSUMED
+   starting at 0:
+   - V1 exact fit: 1H/2D TLP (8 DW) with exactly 1H/2D available: granted.
+   - V2 header short (0H/2D): stalls, granted on the clock 1 PH arrives.
+   - V3 data short (1H/1D): stalls, granted on the clock 1 PD arrives.
+   - V4 payload rounding: 1 DW and 4 DW need 1 data credit, 5 DW needs 2.
+   - V5 half window: (LIMIT - CUMULATIVE) mod 2^FS = 2^FS/2 is granted,
+     2^FS/2 + 1 stalls (header and data).
+   - V6 wrap: CONSUMED = 2^FS - 1, LIMIT wrapped past 0: exact fit granted,
+     one header or one data credit short stalls.
+   - V7 a header-only TLP is never stalled by data credits.
+3. **CfgWr0 release condition** (2.6.1.2): a CfgWr0 is a Non-Posted Request
+   with 1 DW of data, so it frees 1 NPH + 1 NPD. `fc_rel_*` pulses once,
+   with type NP and 1 data credit, on the clock the TL has consumed the
+   whole request from the RX buffer (R_DISP). While an earlier completion
+   is stalled the request stays in the RX buffer and nothing is released.
+   The write is applied and its Cpl (no data, SC) may stay queued after the
+   release until CplH credit arrives.
+4. **Deferred to the RC step** (user decision): on DL_Down the RC pauses
+   completions already in its pending VC buffers and resumes after DL_Up;
+   UR for outstanding requests, the AXI side and retained config state are
+   decided in that step.
+
+VCS results (VCS Q-2020.03, branch refine/dl1-tl-dl-if @ 3e1cdd0, log
+row 23): `tb_pcie_tl_fc_gate` TB PASSED, `tb_pcie_tl_ep_dl_if` TB PASSED,
+0 tests failed, no compile warnings.
+
 ---
 
 ## Part C: Data Link Layer

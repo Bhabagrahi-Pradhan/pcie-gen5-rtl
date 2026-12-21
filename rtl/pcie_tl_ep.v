@@ -18,7 +18,9 @@
 //   fc_lim_* CREDIT_LIMIT per type from the DL; TX is gated on them.
 //   dl_up    DL_Up. This is an Upstream Port, so DL_Down is handled as a
 //            reset of the Transaction Layer (spec 2.9.1): registers return
-//            to defaults (none are sticky yet) and TLPs in flight are dropped.
+//            to defaults, except sticky (RWS) bits, which only rst clears
+//            (Device Control bit 10, Aux Power PM Enable), and TLPs in
+//            flight are dropped.
 //
 // dl2tl_overflow goes sticky if the RX FIFO ever overflows (credits too
 // large for RX_FIFO_AW).
@@ -135,7 +137,7 @@ module pcie_tl_ep #(
         .MAX_LINK_SPEED(MAX_LINK_SPEED), .MAX_LINK_WIDTH(MAX_LINK_WIDTH),
         .PAYLOAD_LE(PAYLOAD_LE)
     ) u_core (
-        .clk(clk), .rst(tl_rst),
+        .clk(clk), .rst(tl_rst), .rst_sticky(rst),
         .rx_valid(q_valid), .rx_data(q_data[31:0]), .rx_last(q_data[32]), .rx_ready(q_ready),
         .tx_valid(tl2dl_valid), .tx_data(tl2dl_data), .tx_last(tl2dl_last), .tx_ready(tl2dl_ready),
         .mem_bar(mem_bar), .mem_addr(mem_addr), .mem_we(mem_we), .mem_be(mem_be),

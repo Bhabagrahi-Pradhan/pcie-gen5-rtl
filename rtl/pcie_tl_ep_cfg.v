@@ -44,7 +44,8 @@ module pcie_tl_ep_cfg #(
     parameter [7:0]  INT_PIN          = 8'h00         // no legacy INTx
 ) (
     input  wire        clk,
-    input  wire        rst,
+    input  wire        rst,               // TL reset: rst or DL_Down
+    input  wire        rst_sticky,        // resets sticky (RWS) bits only: rst
 
     // read port (combinational)
     input  wire [9:0]  rd_reg,            // DW index 0..1023
@@ -139,13 +140,15 @@ module pcie_tl_ep_cfg #(
     reg [31:0] msi_addr_hi;
     reg [15:0] msi_data_r;
 
-    reg [15:0] dev_ctl;
+    reg [15:0] dev_ctl;        // bit 10 unused here, see aux_pm_en
+    reg        aux_pm_en;      // Device Control bit 10, Aux Power PM Enable (RWS, sticky)
+    wire [15:0] dev_ctl_rd = {dev_ctl[15:11], aux_pm_en, dev_ctl[9:0]};
     reg        ds_ced, ds_nfed, ds_fed, ds_urd;
     reg [15:0] link_ctl;
     reg [15:0] dev_ctl2;
     reg [15:0] link_ctl2;
 
-    localparam [15:0] DEV_CTL_WMASK   = 16'h7DFF; // 0-3 err rpt, 4 RO, 7:5 MPS, 8 ExtTag, 9 phantom, 10 aux, 11 NS, 14:12 MRRS
+    localparam [15:0] DEV_CTL_WMASK   = 16'h79FF; // 0-3 err rpt, 4 RO, 7:5 MPS, 8 ExtTag, 9 phantom, 11 NS, 14:12 MRRS (10 = aux_pm_en)
     localparam [15:0] DEV_CTL_RESET   = 16'h2810; // RO=1, NS=1, MRRS=512B
     localparam [15:0] LINK_CTL_WMASK  = 16'h01CB; // ASPM, RCB, CCC, ext synch, clk PM
     localparam [15:0] DEV_CTL2_WMASK  = 16'h001F; // CTO value / disable
@@ -205,7 +208,7 @@ module pcie_tl_ep_cfg #(
             10'd24: rd_data = {2'b00, 5'd0 /*int msg num*/, 1'b0 /*slot*/, 4'd0 /*endpoint*/, 4'd2 /*ver*/, 8'h00, 8'h10};
             10'd25: rd_data = {3'b000, 1'b0 /*FLR*/, 2'b00, 8'h00, 2'b00, 1'b1 /*RBER*/, 3'b000,
                                3'b000, 3'b000, 1'b1 /*ext tag*/, 2'b00, MPS_SUPPORTED};
-            10'd26: rd_data = {10'h0, 1'b0 /*TP*/, 1'b0, ds_urd, ds_fed, ds_nfed, ds_ced, dev_ctl};
+            10'd26: rd_data = {10'h0, 1'b0 /*TP*/, 1'b0, ds_urd, ds_fed, ds_nfed, ds_ced, dev_ctl_rd};
             10'd27: rd_data = {8'h00 /*port*/, 1'b0, 1'b0, 1'b0, 1'b0, 1'b0, 1'b0, 6'h00,
                                2'b00 /*ASPM*/, MAX_LINK_WIDTH, MAX_LINK_SPEED};
             10'd28: rd_data = {3'b000, 1'b1 /*slot clk*/, 2'b00, link_width, link_speed, link_ctl};
@@ -215,6 +218,17 @@ module pcie_tl_ep_cfg #(
             10'd36: rd_data = {16'h0, link_ctl2};
             default: rd_data = 32'h0;
         endcase
+    end
+
+    // -------------------------------------------------------------------------
+    // sticky bits (spec 7.4, 2.9.1): reset by rst_sticky only, so they keep
+    // their value through DL_Down (which resets the rest of the TL)
+    // -------------------------------------------------------------------------
+    always @(posedge clk) begin
+        if (rst_sticky)
+            aux_pm_en <= 1'b0;
+        else if (wr_en && wr_reg == 10'd26 && wr_be[1])
+            aux_pm_en <= wr_data[10];
     end
 
     // -------------------------------------------------------------------------

@@ -87,7 +87,9 @@ The TLP ports are named for the DL: `dl2tl_*` (received TLPs) and `tl2dl_*`
   the FIFO ever overflows.
 - `tl2dl_ready` is honoured. Tie it to 1 for the bridge.
 - `dl_up` is DL_Up from the DL. This is an Upstream Port, so DL_Down resets the
-  whole TL (spec 2.9.1). For the old bridge flow, tie `dl_up` to 1.
+  whole TL (spec 2.9.1) except sticky (RWS) config bits, which only `rst`
+  clears: Device Control bit 10, Aux Power PM Enable (spec 7.4). For the old
+  bridge flow, tie `dl_up` to 1.
 - `fc_lim_{ph,pd,nph,npd,cplh,cpld}` are the partner's CREDIT_LIMITs in normal FC
   units, `fc_inf` marks types advertised as infinite (`{cpld, cplh, npd, nph, pd, ph}`),
   and `fc_hdr_scale` / `fc_data_scale` select the [Field Size] (Table 2-45). Each
