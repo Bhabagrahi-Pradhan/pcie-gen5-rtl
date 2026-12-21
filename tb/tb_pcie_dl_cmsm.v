@@ -81,10 +81,6 @@ module tb_pcie_dl_cmsm;
         .remote_feat(remote_feat_n), .remote_feat_valid(remote_feat_valid_n),
         .scaled_fc_active(), .surprise_down()
     );
-    always @(posedge clk) #1 if (feat_tx_due_n || remote_feat_valid_n) begin
-        errors = errors + 1;
-        $display("ERROR: FEAT_SUPPORT=0 instance requested or recorded a Feature DLLP at %0t", $time);
-    end
 
     always #2 clk = ~clk;
 
@@ -92,6 +88,11 @@ module tb_pcie_dl_cmsm;
     integer sd_count = 0;
     integer i, req_count;
     always @(posedge clk) if (surprise_down) sd_count = sd_count + 1;
+    // FEAT_SUPPORT = 0 instance must never request or record a Feature DLLP
+    always @(posedge clk) #1 if (feat_tx_due_n || remote_feat_valid_n) begin
+        errors = errors + 1;
+        $display("ERROR: FEAT_SUPPORT=0 instance requested or recorded a Feature DLLP at %0t", $time);
+    end
 
     task fail(input [8*48-1:0] msg);
         begin
