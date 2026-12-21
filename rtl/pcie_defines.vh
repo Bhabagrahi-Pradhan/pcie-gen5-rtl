@@ -101,4 +101,41 @@
 `define PCIE_OS_FTS        3'd5
 `define PCIE_OS_SDS        3'd6
 
+// 128b/130b framing tokens (spec 4.2.2.3.1, Figure 4-13)
+`define PCIE_TOK_IDL       8'h00
+`define PCIE_TOK_SDP0      8'hF0    // SDP Token byte 0
+`define PCIE_TOK_SDP1      8'hAC    // SDP Token byte 1
+`define PCIE_TOK_EDS       32'h1F809000   // EDS Token 1Fh 80h 90h 00h, byte 0 in [31:24]
+`define PCIE_TOK_EDB       8'hC0    // each of the 4 EDB Token bytes
+
+// pcie_pl_tx transmit mode (set by the LTSSM)
+`define PCIE_TXM_EI        2'd0     // Electrical Idle
+`define PCIE_TXM_OS        2'd1     // ordered sets only
+`define PCIE_TXM_DATA      2'd2     // data stream (L0)
+
+// LTSSM state codes (pcie_pl_ltssm ltssm_state[5:0], spec 4.2.6)
+`define PCIE_LTSSM_DETECT_QUIET   6'd0
+`define PCIE_LTSSM_DETECT_ACT     6'd1
+`define PCIE_LTSSM_POLL_ACT       6'd2
+`define PCIE_LTSSM_POLL_COMPL     6'd3     // reserved (Compliance is deferred)
+`define PCIE_LTSSM_POLL_CFG       6'd4
+`define PCIE_LTSSM_CFG_LW_START   6'd5
+`define PCIE_LTSSM_CFG_LW_ACC     6'd6
+`define PCIE_LTSSM_CFG_LN_WAIT    6'd7
+`define PCIE_LTSSM_CFG_LN_ACC     6'd8
+`define PCIE_LTSSM_CFG_COMPLETE   6'd9
+`define PCIE_LTSSM_CFG_IDLE       6'd10
+`define PCIE_LTSSM_RCV_LOCK       6'd11
+`define PCIE_LTSSM_RCV_EQ         6'd12    // step 7
+`define PCIE_LTSSM_RCV_SPEED      6'd13    // step 6
+`define PCIE_LTSSM_RCV_CFG        6'd14
+`define PCIE_LTSSM_RCV_IDLE       6'd15
+`define PCIE_LTSSM_L0             6'd16
+`define PCIE_LTSSM_L0S            6'd17    // step 6
+`define PCIE_LTSSM_L1             6'd18    // step 6
+`define PCIE_LTSSM_L2             6'd19    // step 6
+`define PCIE_LTSSM_DISABLED       6'd20
+`define PCIE_LTSSM_LPBK           6'd21    // reserved (Loopback is deferred)
+`define PCIE_LTSSM_HOT_RESET      6'd22
+
 `endif

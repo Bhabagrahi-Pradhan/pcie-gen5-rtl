@@ -3,9 +3,17 @@
 //
 // Drives pcie_tl_ep from the DL side and checks:
 //   1. nothing is accepted or sent while dl_up = 0 (DL_Down = TL reset)
-//   2. a CfgRd0 completion (CplD, 4 DW) is held while CplH has no credit
-//   3. the completion goes out once the DL raises the CplH/CplD limits
-//   4. fc_rel_* reports 1 NP release (0 data credits) for the CfgRd0
+//   2. a CfgRd0 completion (CplD, 4 DW) is held while CplH has no credit;
+//      fc_rel_* reports 1 NPH + 0 NPD for the CfgRd0
+//   3. CfgWr0 release (spec 2.6.1.2): a CfgWr0 (Device Control, 1 DW) sent
+//      while the CfgRd0 completion is stalled stays in the RX buffer, so its
+//      release waits. Once the CplD leaves, the CfgWr0 is consumed and
+//      fc_rel_* reports 1 NPH + 1 NPD exactly once, while its Cpl (no data)
+//      is still queued for lack of CplH credit; the Cpl goes when CplH
+//      arrives. A CfgRd0 read-back shows the write was applied.
+//   4. sticky bit (spec 2.9.1, 7.4): after DL_Down/DL_Up, Device Control is
+//      back to its default except Aux Power PM Enable (bit 10, RWS), which
+//      keeps its value; rst clears it.
 //   5. MSI-style Posted gating: covered by tb_pcie_tl_fc_gate
 // Prints "TB PASSED" or "TB FAILED: n errors".
 // =============================================================================
@@ -27,8 +35,9 @@ module tb_pcie_tl_ep_dl_if;
     wire        fc_rel_valid;
     wire [1:0]  fc_rel_type;
     wire [8:0]  fc_rel_data;
-    integer     errors = 0, tx_cnt = 0, rel_cnt = 0;
-    reg  [31:0] tx_dw0;
+    integer     errors = 0, tx_cnt = 0, pkt_cnt = 0, pos = 0;
+    integer     rel_cnt = 0, rel_np = 0, rel_npd = 0;
+    reg  [31:0] tx_dw0, tx_dw3;     // DW0 and DW3 of the last packet sent
 
     pcie_tl_ep dut (
         .clk(clk), .rst(rst),
@@ -47,14 +56,20 @@ module tb_pcie_tl_ep_dl_if;
 
     always @(posedge clk) begin
         if (tx_valid) begin
-            if (tx_cnt == 0) tx_dw0 <= tx_data;
             tx_cnt <= tx_cnt + 1;
+            if (pos == 0) tx_dw0 <= tx_data;
+            if (pos == 3) tx_dw3 <= tx_data;
+            if (tx_last) begin pos <= 0; pkt_cnt <= pkt_cnt + 1; end
+            else         pos <= pos + 1;
         end
         if (fc_rel_valid) begin
             rel_cnt <= rel_cnt + 1;
-            if (fc_rel_type != `PCIE_FC_NP || fc_rel_data != 9'd0) begin
+            if (fc_rel_type != `PCIE_FC_NP) begin
                 errors = errors + 1;
-                $display("ERROR fc_rel type=%0d data=%0d, expected NP/0", fc_rel_type, fc_rel_data);
+                $display("ERROR fc_rel type=%0d, expected NP", fc_rel_type);
+            end else begin
+                rel_np  <= rel_np + 1;
+                rel_npd <= rel_npd + fc_rel_data;
             end
         end
     end
@@ -65,13 +80,38 @@ module tb_pcie_tl_ep_dl_if;
         begin
             rx_valid = 1; rx_data = d; rx_last = l;
             @(posedge clk); #1;
+            while (!rx_ready) begin @(posedge clk); #1; end
             rx_valid = 0; rx_last = 0;
+        end
+    endtask
+
+    // Type 0 config requests to bus 0 dev 0 fn 0, Requester ID 0100h
+    task cfg_rd;
+        input [7:0] tag;
+        input [9:0] reg_dw;
+        begin
+            send_dw(32'h0400_0001, 1'b0);                   // CfgRd0, length 1
+            send_dw({16'h0100, tag, 8'h0F}, 1'b0);          // first BE 1111b
+            send_dw({20'h0, reg_dw, 2'b00}, 1'b1);
+        end
+    endtask
+
+    task cfg_wr;
+        input [7:0]  tag;
+        input [9:0]  reg_dw;
+        input [3:0]  fbe;
+        input [31:0] wire_dw;                               // payload as on the wire
+        begin
+            send_dw(32'h4400_0001, 1'b0);                   // CfgWr0, length 1
+            send_dw({16'h0100, tag, 4'h0, fbe}, 1'b0);
+            send_dw({20'h0, reg_dw, 2'b00}, 1'b0);
+            send_dw(wire_dw, 1'b1);
         end
     endtask
 
     task check;
         input cond;
-        input [8*40-1:0] what;
+        input [8*48-1:0] what;
         begin
             if (!cond) begin
                 errors = errors + 1;
@@ -79,6 +119,10 @@ module tb_pcie_tl_ep_dl_if;
             end
         end
     endtask
+
+    // Device Control is config DW 26 (offset 68h), low half. Payload byte 0
+    // is on [31:24] of the wire DW, so register value 16'hXXYY reads YYXX_0000.
+    localparam [9:0] DEVCTL = 10'd26;
 
     initial begin
         repeat (3) @(posedge clk); #1;
@@ -89,19 +133,57 @@ module tb_pcie_tl_ep_dl_if;
         dl_up = 1;
         @(posedge clk); #1;
         check(rx_ready == 1'b1, "dl2tl_ready must be 1 after DL_Up");
-        // 2. CfgRd0, bus 0 dev 0 fn 0, reg 0 (Vendor/Device ID)
-        send_dw(32'h0400_0001, 1'b0);
-        send_dw(32'h0100_010F, 1'b0);
-        send_dw(32'h0000_0000, 1'b1);
+        // 2. CfgRd0 reg 0 (Vendor/Device ID): completion held, 1 NPH released
+        cfg_rd(8'h01, 10'd0);
         repeat (20) @(posedge clk); #1;
         check(tx_cnt == 0, "completion sent without CplH credit");
-        check(rel_cnt == 1, "expected one fc_rel pulse");
-        // 3. grant one CplH and one CplD credit
+        check(rel_cnt == 1 && rel_np == 1 && rel_npd == 0, "CfgRd0: expected 1 NPH + 0 NPD");
+        // 3. CfgWr0 to Device Control while the CplD is stalled:
+        //    write 2C30h = default 2810h + MPS 256B (bit 5) + Aux PM En (bit 10)
+        cfg_wr(8'h02, DEVCTL, 4'b0011, 32'h302C_0000);
+        repeat (20) @(posedge clk); #1;
+        check(rel_cnt == 1, "CfgWr0 released while its entry is still held");
+        check(tx_cnt == 0, "nothing may be sent yet");
+        // CplD for the CfgRd0 may go: the CfgWr0 is consumed and released
         lim_cplh = 12'd1; lim_cpld = 16'd1;
         repeat (20) @(posedge clk); #1;
-        check(tx_cnt == 4, "expected a 4-DW CplD");
+        check(pkt_cnt == 1 && tx_cnt == 4, "expected one 4-DW CplD");
         check(tx_dw0 == 32'h4A00_0001, "CplD DW0 mismatch");
-        // 4. DL_Down drops everything again
+        check(rel_cnt == 2 && rel_np == 2 && rel_npd == 1, "CfgWr0: expected 1 NPH + 1 NPD once");
+        check(pkt_cnt == 1, "CfgWr0 Cpl must wait for CplH");
+        lim_cplh = 12'd2;
+        repeat (20) @(posedge clk); #1;
+        check(pkt_cnt == 2 && tx_cnt == 7, "expected a 3-DW Cpl for the CfgWr0");
+        check(tx_dw0 == 32'h0A00_0000, "Cpl DW0 mismatch (SC, no data)");
+        check(rel_cnt == 2, "no further release expected");
+        // read back: write applied
+        cfg_rd(8'h03, DEVCTL);
+        lim_cplh = 12'd3; lim_cpld = 16'd2;
+        repeat (30) @(posedge clk); #1;
+        check(pkt_cnt == 3, "expected read-back CplD");
+        check(tx_dw3 == 32'h302C_0000, "Device Control read-back != 2C30h");
+        // 4. DL_Down / DL_Up: only the sticky Aux PM Enable survives
+        dl_up = 0;
+        @(posedge clk); #1;
+        check(rx_ready == 1'b0, "dl2tl_ready must drop on DL_Down");
+        repeat (3) @(posedge clk); #1;
+        dl_up = 1; lim_cplh = 12'd0; lim_cpld = 16'd0;
+        @(posedge clk); #1;
+        cfg_rd(8'h04, DEVCTL);
+        lim_cplh = 12'd1; lim_cpld = 16'd1;
+        repeat (30) @(posedge clk); #1;
+        check(pkt_cnt == 4, "expected CplD after DL_Up");
+        check(tx_dw3 == 32'h102C_0000, "after DL_Down expected 2C10h (aux kept)");
+        // rst clears the sticky bit
+        rst = 1; repeat (2) @(posedge clk); #1; rst = 0;
+        lim_cplh = 12'd0; lim_cpld = 16'd0;
+        @(posedge clk); #1;
+        cfg_rd(8'h05, DEVCTL);
+        lim_cplh = 12'd1; lim_cpld = 16'd1;
+        repeat (30) @(posedge clk); #1;
+        check(pkt_cnt == 5, "expected CplD after rst");
+        check(tx_dw3 == 32'h1028_0000, "after rst expected default 2810h");
+        // 5. DL_Down drops everything again
         dl_up = 0;
         @(posedge clk); #1;
         check(rx_ready == 1'b0, "dl2tl_ready must drop on DL_Down");

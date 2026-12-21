@@ -7,7 +7,14 @@
 //   * LCRC: 16 TLPs with sequence numbers, each fed two ways:
 //       a) seq as a 2-byte group, then one DW per clock (DL TX alignment)
 //       b) the same bytes repacked into 4-byte groups with a 2-byte tail
+//       c) the same bytes in 3-byte groups (in_nbytes = 3)
+//       d) the same bytes one byte per clock (in_nbytes = 1)
 //     and checked on crc_field_next (last clock) and crc_field (one later)
+//   * maximum-size TLP: 4-DW header + 1024 DW payload + ECRC (1029 DW)
+//   * back-to-back: packet B's in_init on the clock right after A's last
+//     group; A's field must still be on crc_field during that clock
+//   * single-bit errors: every single bit flipped in a CfgRd0 (seq + TLP)
+//     and in an Ack DLLP must change the CRC field
 // Prints "TB PASSED" or "TB FAILED: n errors".
 // =============================================================================
 `timescale 1ns/1ps
@@ -45,8 +52,9 @@ module tb_pcie_dl_crc;
         .in_nbytes(nb), .crc_field(lcrc), .crc_field_next(lcrc_next)
     );
 
-    reg [31:0] tlp [0:63];
-    reg [7:0]  bytes [0:259];
+    reg [31:0] tlp  [0:1031];
+    reg [31:0] tlp2 [0:63];
+    reg [7:0]  bytes [0:4131];
     integer    n, i, k, nbytes;
 
     task feed;
@@ -96,6 +104,104 @@ module tb_pcie_dl_crc;
                       (k+2 < nbytes) ? bytes[k+2] : 8'h0, (k+3 < nbytes) ? bytes[k+3] : 8'h0},
                      (nbytes - k >= 4) ? 3'd4 : (nbytes - k),
                      k + 4 >= nbytes, exp, 1);
+            // c) 3-byte groups
+            for (k = 0; k < nbytes; k = k + 3)
+                feed(k == 0,
+                     {bytes[k], (k+1 < nbytes) ? bytes[k+1] : 8'h0,
+                      (k+2 < nbytes) ? bytes[k+2] : 8'h0, 8'h0},
+                     (nbytes - k >= 3) ? 3'd3 : (nbytes - k),
+                     k + 3 >= nbytes, exp, 2);
+            // d) one byte per clock
+            for (k = 0; k < nbytes; k = k + 1)
+                feed(k == 0, {bytes[k], 24'h0}, 3'd1, k + 1 >= nbytes, exp, 3);
+        end
+    endtask
+
+    // back-to-back: A (tlp) then B (tlp2), in_valid never drops
+    task check_b2b;
+        input [11:0] sa;
+        input integer na;
+        input [31:0] ea;
+        input [11:0] sb;
+        input integer nb2;
+        input [31:0] eb;
+        begin
+            v = 1; init = 1; din = {4'b0000, sa, 16'h0}; nb = 3'd2;
+            @(posedge clk); #1; init = 0;
+            for (i = 0; i < na; i = i + 1) begin
+                din = tlp[i]; nb = 3'd4; #1;
+                if (i == na - 1 && lcrc_next !== ea) begin
+                    errors = errors + 1;
+                    $display("ERROR b2b A crc_field_next %h expected %h", lcrc_next, ea);
+                end
+                @(posedge clk); #1;
+            end
+            // B's first group with in_init: crc_field still shows A
+            init = 1; din = {4'b0000, sb, 16'h0}; nb = 3'd2; #1;
+            if (lcrc !== ea) begin
+                errors = errors + 1;
+                $display("ERROR b2b A crc_field %h expected %h", lcrc, ea);
+            end
+            @(posedge clk); #1; init = 0;
+            for (i = 0; i < nb2; i = i + 1) begin
+                din = tlp2[i]; nb = 3'd4; #1;
+                if (i == nb2 - 1 && lcrc_next !== eb) begin
+                    errors = errors + 1;
+                    $display("ERROR b2b B crc_field_next %h expected %h", lcrc_next, eb);
+                end
+                @(posedge clk); #1;
+            end
+            v = 0;
+            if (lcrc !== eb) begin
+                errors = errors + 1;
+                $display("ERROR b2b B crc_field %h expected %h", lcrc, eb);
+            end
+        end
+    endtask
+
+    // flip each bit of seq + TLP once: the LCRC must differ from exp
+    integer fb, nflip;
+    task check_flips;
+        input [11:0] seq;
+        input integer ndw;
+        input [31:0] exp;
+        reg   [31:0] d;
+        begin
+            nflip = 0;
+            for (fb = 0; fb < 16 + 32 * ndw; fb = fb + 1) begin
+                d = {4'b0000, seq, 16'h0};
+                if (fb < 16) d[31 - fb] = ~d[31 - fb];
+                v = 1; init = 1; din = d; nb = 3'd2;
+                @(posedge clk); #1; init = 0;
+                for (i = 0; i < ndw; i = i + 1) begin
+                    d = tlp[i];
+                    if (fb >= 16 + 32 * i && fb < 16 + 32 * (i + 1))
+                        d[31 - (fb - 16 - 32 * i)] = ~d[31 - (fb - 16 - 32 * i)];
+                    din = d; nb = 3'd4; #1;
+                    if (i == ndw - 1 && lcrc_next === exp) begin
+                        errors = errors + 1;
+                        $display("ERROR flip of bit %0d not detected", fb);
+                    end
+                    @(posedge clk); #1;
+                end
+                v = 0;
+                nflip = nflip + 1;
+            end
+            if (nflip != 16 + 32 * ndw) errors = errors + 1;
+        end
+    endtask
+
+    task check_flips16;
+        input [31:0] d;
+        input [15:0] exp;
+        begin
+            for (fb = 0; fb < 32; fb = fb + 1) begin
+                dllp = d ^ (32'h1 << fb); #1;
+                if (crc16 === exp) begin
+                    errors = errors + 1;
+                    $display("ERROR crc16 flip of bit %0d not detected", fb);
+                end
+            end
         end
     endtask
 
