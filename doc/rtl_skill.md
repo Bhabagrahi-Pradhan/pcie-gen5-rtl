@@ -293,6 +293,9 @@ a full 256-type sweep and CRC vectors for every built DLLP were skipped):
    (InitFC1/InitFC2/UpdateFC) x type (P/NP/Cpl) x HdrScale x DataScale
    (00b-11b) with VC 7, HdrFC FFh, DataFC FFFh: body and decode checked.
 
+VCS results (VCS Q-2020.03, refine/dl3-dllp @ 1842c9a, log row 25):
+`tb_pcie_dl_dllp` TB PASSED, 0 tests failed, no compile warnings.
+
 ### C3. DLCMSM and Data Link Feature Exchange
 
 File: `rtl/pcie_dl_cmsm.v`. Spec: 3.2, 3.2.1, 3.3.
