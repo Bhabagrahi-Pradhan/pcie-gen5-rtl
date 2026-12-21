@@ -239,6 +239,27 @@ Spec: 3.6.2.1 (Figure 3-16, Table 3-6), 3.5.2 (Figure 3-13, Table 3-5).
   which is wrong.
 - A nullified TLP uses `~crc_field`.
 
+#### C1 refinement (refine/base, 2026-12-21)
+
+Spec re-check against 3.5.2 (Table 3-5) and 3.6.2.1 (Table 3-6): polynomials,
+seeds, bit 0 first, complement and per-byte bit reversal all match, so no RTL
+change. The expected values come from `scripts/gen_crc_vectors.py`, which
+follows the spec text and is cross-checked against zlib CRC-32 and a
+reflected CRC-16 on 2000 random packets (independent of the RTL). Checks
+added:
+
+1. **Byte groups of 1 and 3**: every LCRC vector is now fed as 2+4-byte
+   groups, 4-byte groups, 3-byte groups and 1 byte per clock
+   (`in_nbytes` = 1..4), all giving the same field.
+2. **Back-to-back packets**: packet B's `in_init` on the clock right after
+   A's last group, `in_valid` never low; A's field is still on `crc_field`
+   during that clock and B's field is correct.
+3. **Maximum-size TLP**: 4-DW MWr header (Length 0 = 1024 DW, TD = 1),
+   1024 payload DWs and ECRC = 1029 DWs, sequence ABCh.
+4. **Single-bit errors**: each of the 112 bits of {seq, CfgRd0} and each of
+   the 32 bits of an Ack DLLP flipped once changes the CRC field.
+5. The inverted LCRC of a nullified TLP is checked with DL TX (C5/step 6).
+
 ### C2. DLLP builder and checker
 
 File: `rtl/pcie_dl_dllp.v`. Spec: 3.5, Table 3-3, Figures 3-5 to 3-12.
